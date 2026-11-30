@@ -69,9 +69,20 @@ func TestInstallScriptIPv4OnlyAndSafeReconnect(t *testing.T) {
 		"endpoint_h2_v4",
 		"/run/warp-breakout-ips",
 		"/run/warp-egress-tries",
+		"/run/warp-egress-ok",
 		"generate_204",
+		"t.me/s/telegram",
+		"149.154.175.53",
+		"149.154.167.50",
+		"149.154.167.91",
+		"91.108.56.130",
+		"162.159.199.3",
+		"wait_runner_settled",
 		"StartLimitIntervalSec=0",
 		"ExecStopPost=/bin/sh -c '/etc/usque/down.sh",
+		"warp-preflight.sh",
+		"Connected to MASQUE server",
+		"speed.cloudflare.com",
 	} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("warp-usque.sh missing expected %q", required)

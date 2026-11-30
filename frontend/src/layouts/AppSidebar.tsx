@@ -11,6 +11,7 @@ import {
   ClusterOutlined,
   CodeOutlined,
   DatabaseOutlined,
+  DesktopOutlined,
   DiscordOutlined,
   ExportOutlined,
   GithubOutlined,
@@ -30,11 +31,13 @@ import {
   SunOutlined,
   SwapOutlined,
   TelegramFilled,
+  WechatOutlined,
 } from '@ant-design/icons';
 
 import { HttpUtil } from '@/utils';
 import { formatPanelVersion } from '@/lib/panel-version';
-import { useTheme } from '@/hooks/useTheme';
+import { themeModeKey, useTheme } from '@/hooks/useTheme';
+import type { ThemeMode } from '@/hooks/useTheme';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { useCommandPalette } from '@/components/command-palette/useCommandPalette';
 import ThemePickerModal from '@/components/ui/ThemePickerModal';
@@ -104,24 +107,29 @@ function VersionBadge({ version, collapsed }: { version: string; collapsed?: boo
 
 function ThemeCycleButton({
   id,
+  mode,
   isDark,
   isUltra,
   onOpen,
   ariaLabel,
 }: {
   id: string;
+  mode: ThemeMode;
   isDark: boolean;
   isUltra: boolean;
   onOpen: () => void;
   ariaLabel: string;
 }) {
-  const icon = !isDark ? (
-    <SunOutlined aria-hidden />
-  ) : !isUltra ? (
-    <MoonOutlined aria-hidden />
-  ) : (
-    <MoonFilled aria-hidden />
-  );
+  const icon =
+    mode === 'system' ? (
+      <DesktopOutlined aria-hidden />
+    ) : !isDark ? (
+      <SunOutlined aria-hidden />
+    ) : !isUltra ? (
+      <MoonOutlined aria-hidden />
+    ) : (
+      <MoonFilled aria-hidden />
+    );
   return (
     <button
       id={id}
@@ -152,7 +160,7 @@ function saveSidebarPinned(pinned: boolean) {
 
 export default function AppSidebar() {
   const { t } = useTranslation();
-  const { isDark, isUltra } = useTheme();
+  const { mode, isDark, isUltra } = useTheme();
   const { open: openCommandPalette } = useCommandPalette();
   const navigate = useNavigate();
   const { pathname, hash } = useLocation();
@@ -238,6 +246,11 @@ export default function AppSidebar() {
         key: '/settings#discord',
         icon: <DiscordOutlined aria-hidden />,
         label: t('pages.settings.discordSettings'),
+      },
+      {
+        key: '/settings#wechat',
+        icon: <WechatOutlined aria-hidden />,
+        label: t('pages.settings.wechatSettings'),
       },
       {
         key: '/settings#subscription',
@@ -359,6 +372,7 @@ export default function AppSidebar() {
     [openLink],
   );
 
+  const themeLabel = `${t('menu.theme')}: ${t(themeModeKey(mode, isUltra))}`;
   return (
     <div
       ref={rootRef}
@@ -393,10 +407,11 @@ export default function AppSidebar() {
               <DonateButton ariaLabel={t('menu.donate') || 'Donate'} />
               <ThemeCycleButton
                 id="theme-cycle"
+                mode={mode}
                 isDark={isDark}
                 isUltra={isUltra}
                 onOpen={() => setThemePickerOpen(true)}
-                ariaLabel={t('menu.theme')}
+                ariaLabel={themeLabel}
               />
             </div>
           )}
@@ -470,10 +485,11 @@ export default function AppSidebar() {
             <DonateButton ariaLabel={t('menu.donate') || 'Donate'} />
             <ThemeCycleButton
               id="theme-cycle-drawer"
+              mode={mode}
               isDark={isDark}
               isUltra={isUltra}
               onOpen={() => setThemePickerOpen(true)}
-              ariaLabel={t('menu.theme')}
+              ariaLabel={themeLabel}
             />
             <button
               className="drawer-close"

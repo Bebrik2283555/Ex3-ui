@@ -14,6 +14,7 @@ import {
   message,
 } from 'antd';
 import {
+  DesktopOutlined,
   KeyOutlined,
   LockOutlined,
   MoonFilled,
@@ -28,7 +29,7 @@ import { HttpUtil, LanguageManager } from '@/utils';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { setMessageInstance } from '@/utils/messageBus';
 import ThemePickerModal from '@/components/ui/ThemePickerModal';
-import { useTheme } from '@/hooks/useTheme';
+import { themeModeKey, useTheme } from '@/hooks/useTheme';
 import { LoginFormSchema, TwoFactorCodeSchema, type LoginFormValues } from '@/schemas/login';
 import './LoginPage.css';
 
@@ -40,7 +41,7 @@ const basePath = window.X_UI_BASE_PATH || '';
 
 export default function LoginPage() {
   const { t } = useTranslation();
-  const { isDark, isUltra, themeName, accent, customBg, antdThemeConfig } = useTheme();
+  const { mode, isDark, isUltra, themeName, accent, customBg, antdThemeConfig } = useTheme();
   const [messageApi, messageContextHolder] = message.useMessage();
   const [themePickerOpen, setThemePickerOpen] = useState(false);
 
@@ -137,13 +138,17 @@ export default function LoginPage() {
     [],
   );
 
-  const themeIcon = !isDark ? (
-    <SunOutlined aria-hidden />
-  ) : !isUltra ? (
-    <MoonOutlined aria-hidden />
-  ) : (
-    <MoonFilled aria-hidden />
-  );
+  const themeIcon =
+    mode === 'system' ? (
+      <DesktopOutlined aria-hidden />
+    ) : !isDark ? (
+      <SunOutlined aria-hidden />
+    ) : !isUltra ? (
+      <MoonOutlined aria-hidden />
+    ) : (
+      <MoonFilled aria-hidden />
+    );
+  const themeLabel = `${t('menu.theme')}: ${t(themeModeKey(mode, isUltra))}`;
 
   return (
     <ConfigProvider theme={antdThemeConfig}>
@@ -156,8 +161,8 @@ export default function LoginPage() {
               shape="circle"
               size="large"
               className="toolbar-btn"
-              aria-label={t('menu.theme')}
-              title={t('menu.theme')}
+              aria-label={themeLabel}
+              title={themeLabel}
               icon={themeIcon}
               onClick={() => setThemePickerOpen(true)}
             />

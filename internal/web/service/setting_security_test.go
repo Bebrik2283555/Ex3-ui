@@ -17,10 +17,11 @@ func TestResetSettingsRegeneratesSubscriptionPaths(t *testing.T) {
 	setupSettingTestDB(t)
 	s := &SettingService{}
 	for key, value := range map[string]string{
-		"subPath":      "/sub/",
-		"subJsonPath":  "/json/",
-		"subClashPath": "/clash/",
-		"webPort":      "8443",
+		"subPath":       "/sub/",
+		"subJsonPath":   "/json/",
+		"subClashPath":  "/clash/",
+		"subThronePath": "/throne/",
+		"webPort":       "8443",
 	} {
 		if err := s.saveSetting(key, value); err != nil {
 			t.Fatalf("save %s: %v", key, err)
@@ -33,7 +34,8 @@ func TestResetSettingsRegeneratesSubscriptionPaths(t *testing.T) {
 
 	pathPattern := regexp.MustCompile(`^/[0-9a-z]{16}/$`)
 	paths := map[string]string{}
-	for _, key := range []string{"subPath", "subJsonPath", "subClashPath"} {
+	seen := map[string]string{}
+	for _, key := range []string{"subPath", "subJsonPath", "subClashPath", "subThronePath"} {
 		value, err := s.getString(key)
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
@@ -41,11 +43,13 @@ func TestResetSettingsRegeneratesSubscriptionPaths(t *testing.T) {
 		if !pathPattern.MatchString(value) {
 			t.Errorf("%s = %q, want /<16 lowercase alphanumeric characters>/", key, value)
 		}
+		if prev, dup := seen[value]; dup {
+			t.Fatalf("subscription paths must be distinct: %s and %s share %q", prev, key, value)
+		}
+		seen[value] = key
 		paths[key] = value
 	}
-	if paths["subPath"] == paths["subJsonPath"] || paths["subPath"] == paths["subClashPath"] || paths["subJsonPath"] == paths["subClashPath"] {
-		t.Fatalf("subscription paths must be distinct: %v", paths)
-	}
+	_ = paths
 	if port, err := s.GetPort(); err != nil || port != 2053 {
 		t.Fatalf("web port after reset = %d, %v; want 2053", port, err)
 	}

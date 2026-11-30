@@ -1,14 +1,13 @@
 package sub
 
 import (
-	"net"
-	"net/netip"
 	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/clientip"
 )
 
 var warnSuppressedForwardedOnce sync.Once
@@ -47,22 +46,6 @@ func hasForwardedHeaders(c *gin.Context) bool {
 	return false
 }
 
-// forwardedClientTrusted reports whether the socket peer may name the client
-// address. Unlike forwardedHeadersTrusted it never fails open: an empty or
-// unreadable CIDR setting means "no trusted proxy", because accepting a
-// spoofed X-Forwarded-For would hand out a fresh rate-limit bucket per request.
-func (s *SubService) forwardedClientTrusted(c *gin.Context) bool {
-	configured, err := s.settingService.GetTrustedProxyCIDRs()
-	if err != nil {
-		return false
-	}
-	configured = strings.TrimSpace(configured)
-	if configured == "" {
-		return false
-	}
-	return remoteAddrInCIDRs(c.Request.RemoteAddr, configured)
-}
-
 func warnSuppressedForwardedHeaders(c *gin.Context) {
 	present := make([]string, 0, 3)
 	for _, name := range forwardedHeaderNames {
@@ -81,29 +64,6 @@ func warnSuppressedForwardedHeaders(c *gin.Context) {
 }
 
 func remoteAddrInCIDRs(remoteAddr, cidrs string) bool {
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	addr, err := netip.ParseAddr(strings.TrimSpace(host))
-	if err != nil {
-		return false
-	}
-	addr = addr.Unmap()
-	for value := range strings.SplitSeq(cidrs, ",") {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if prefix, err := netip.ParsePrefix(value); err == nil {
-			if prefix.Contains(addr) {
-				return true
-			}
-			continue
-		}
-		if proxyIP, err := netip.ParseAddr(value); err == nil && proxyIP.Unmap() == addr.Unmap() {
-			return true
-		}
-	}
-	return false
+	addr, ok := clientip.Parse(remoteAddr)
+	return ok && clientip.Trusted(addr, cidrs)
 }

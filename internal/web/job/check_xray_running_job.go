@@ -56,7 +56,7 @@ func (j *CheckXrayRunningJob) Run() {
 	if !j.restartedAt.IsZero() && time.Since(j.restartedAt) < xrayRestartStableWindow {
 		j.failures++
 	}
-	err := j.xrayService.RestartXray(false)
+	err := j.xrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)
 	j.checkTime = 0
 	j.restartedAt = time.Now()
 	if err != nil {

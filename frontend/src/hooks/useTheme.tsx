@@ -1,13 +1,25 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { ReactNode } from 'react';
 import { theme as antdTheme } from 'antd';
 import type { ThemeConfig } from 'antd';
 
+export type ThemeMode = 'light' | 'dark' | 'system';
+
 const STORAGE_THEME = 'xui-theme-name';
+const STORAGE_MODE = 'theme-mode';
 const STORAGE_ACCENT = 'xui-theme-accent';
 const STORAGE_CUSTOM_BG = 'xui-theme-custom-bg';
 const STORAGE_DARK = 'dark-mode';
 const STORAGE_ULTRA = 'isUltraDarkThemeEnabled';
+const SCHEME_QUERY = '(prefers-color-scheme: dark)';
 
 export type ThemeName = 'light' | 'dark' | 'ultra' | 'lane' | 'custom';
 
@@ -20,24 +32,92 @@ function readBool(key: string, fallback: boolean): boolean {
   return raw === 'true';
 }
 
-function readThemeName(): ThemeName {
-  const raw = localStorage.getItem(STORAGE_THEME);
-  if (raw === 'light' || raw === 'dark' || raw === 'ultra' || raw === 'lane' || raw === 'custom') {
-    return raw;
+function systemPrefersDark(): boolean {
+  try {
+    return window.matchMedia(SCHEME_QUERY).matches;
+  } catch {
+    return false;
   }
-  // Panels upgraded from the two-switch theme: keep the same look.
-  if (readBool(STORAGE_ULTRA, false)) return 'ultra';
-  return readBool(STORAGE_DARK, true) ? 'dark' : 'light';
 }
 
-function readAccent(): string {
-  const raw = localStorage.getItem(STORAGE_ACCENT);
-  return raw && /^#[0-9a-f]{6}$/i.test(raw) ? raw : DEFAULT_ACCENT;
+function subscribeSystemScheme(onChange: () => void): () => void {
+  const mql = window.matchMedia(SCHEME_QUERY);
+  mql.addEventListener('change', onChange);
+  return () => mql.removeEventListener('change', onChange);
 }
 
 function readCustomBg(): string {
-  const raw = localStorage.getItem(STORAGE_CUSTOM_BG);
-  return raw && /^#[0-9a-f]{6}$/i.test(raw) ? raw : DEFAULT_CUSTOM_BG;
+  try {
+    const raw = localStorage.getItem(STORAGE_CUSTOM_BG);
+    return raw && /^#[0-9a-f]{6}$/i.test(raw) ? raw : DEFAULT_CUSTOM_BG;
+  } catch {
+    return DEFAULT_CUSTOM_BG;
+  }
+}
+
+function readCustomPreset(): 'lane' | 'custom' | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_THEME);
+    if (raw === 'lane' || raw === 'custom') return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readMode(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(STORAGE_MODE);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+    const rawTheme = localStorage.getItem(STORAGE_THEME);
+    if (rawTheme === 'light' || rawTheme === 'lane') return 'light';
+    if (rawTheme === 'dark' || rawTheme === 'ultra') return 'dark';
+    if (rawTheme === 'custom') {
+      return isDarkTheme('custom', readCustomBg()) ? 'dark' : 'light';
+    }
+    return readBool(STORAGE_DARK, true) ? 'dark' : 'light';
+  } catch {
+    return 'dark';
+  }
+}
+
+function readUltra(): boolean {
+  try {
+    const rawTheme = localStorage.getItem(STORAGE_THEME);
+    if (rawTheme === 'ultra') return true;
+    return readBool(STORAGE_ULTRA, false);
+  } catch {
+    return false;
+  }
+}
+
+function resolveThemeName(
+  preset: 'lane' | 'custom' | null,
+  mode: ThemeMode,
+  ultraRequested: boolean,
+  systemDark: boolean,
+): ThemeName {
+  if (preset) return preset;
+  const resolvedDark = mode === 'system' ? systemDark : mode === 'dark';
+  if (!resolvedDark) return 'light';
+  return ultraRequested ? 'ultra' : 'dark';
+}
+
+function nextTheme(mode: ThemeMode, isUltra: boolean): { mode: ThemeMode; ultra: boolean } {
+  if (mode === 'light') return { mode: 'dark', ultra: false };
+  if (mode === 'dark') {
+    return isUltra ? { mode: 'system', ultra: false } : { mode: 'dark', ultra: true };
+  }
+  return { mode: 'light', ultra: false };
+}
+
+function readAccent(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_ACCENT);
+    return raw && /^#[0-9a-f]{6}$/i.test(raw) ? raw : DEFAULT_ACCENT;
+  } catch {
+    return DEFAULT_ACCENT;
+  }
 }
 
 function clampChannel(value: number): number {
@@ -129,6 +209,13 @@ export function isDarkTheme(name: ThemeName, customBg: string = DEFAULT_CUSTOM_B
   return name !== 'light' && name !== 'lane';
 }
 
+/** i18n key naming the current mode, used for the toggle's label and tooltip. */
+export function themeModeKey(mode: ThemeMode, isUltra: boolean): string {
+  if (mode === 'system') return 'menu.themeSystem';
+  if (mode === 'light') return 'menu.themeLight';
+  return isUltra ? 'menu.themeUltraDark' : 'menu.themeDark';
+}
+
 function applyDom(name: ThemeName, customBg: string = DEFAULT_CUSTOM_BG) {
   const isDark = isDarkTheme(name, customBg);
   const isUltra = name === 'ultra';
@@ -155,9 +242,14 @@ function applyDom(name: ThemeName, customBg: string = DEFAULT_CUSTOM_BG) {
 }
 
 // module load so the document is in the right theme before React mounts.
-const initialTheme = readThemeName();
 const initialAccentValue = readAccent();
 const initialCustomBg = readCustomBg();
+const initialTheme = resolveThemeName(
+  readCustomPreset(),
+  readMode(),
+  readUltra(),
+  systemPrefersDark(),
+);
 applyDom(initialTheme, initialCustomBg);
 
 const DARK_TOKENS = {
@@ -575,35 +667,65 @@ interface ThemeContextValue {
   setAccent: (color: string) => void;
   customBg: string;
   setCustomBg: (color: string) => void;
+  mode: ThemeMode;
   isDark: boolean;
+  /** Ultra dark is a variant of dark and never applies to light. */
   isUltra: boolean;
   toggleTheme: () => void;
   toggleUltra: () => void;
+  cycleTheme: () => void;
   antdThemeConfig: ThemeConfig;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [themeName, setThemeNameState] = useState<ThemeName>(initialTheme);
-  const [accent, setAccentState] = useState<string>(initialAccentValue);
-  const [customBg, setCustomBgState] = useState<string>(initialCustomBg);
+  // Read at mount so a preference written by another tab or a test is honoured.
+  const [customPreset, setCustomPreset] = useState<'lane' | 'custom' | null>(readCustomPreset);
+  const [mode, setModeState] = useState<ThemeMode>(readMode);
+  const [ultraRequested, setUltraRequested] = useState<boolean>(readUltra);
+  const [accent, setAccentState] = useState<string>(readAccent);
+  const [customBg, setCustomBgState] = useState<string>(readCustomBg);
+  const systemDark = useSyncExternalStore(subscribeSystemScheme, systemPrefersDark, () => false);
 
+  const themeName = resolveThemeName(customPreset, mode, ultraRequested, systemDark);
   const isDark = isDarkTheme(themeName, customBg);
   const isUltra = themeName === 'ultra';
 
   useLayoutEffect(() => {
     applyDom(themeName, customBg);
     localStorage.setItem(STORAGE_THEME, themeName);
+    localStorage.setItem(STORAGE_MODE, mode);
     // Keep the legacy flags in sync: the subscription page and older builds
     // still read them.
     localStorage.setItem(STORAGE_DARK, String(isDark));
     localStorage.setItem(STORAGE_ULTRA, String(isUltra));
     localStorage.setItem(STORAGE_ACCENT, accent);
     localStorage.setItem(STORAGE_CUSTOM_BG, customBg);
-  }, [themeName, customBg, isDark, isUltra, accent]);
+  }, [themeName, mode, customBg, isDark, isUltra, accent]);
 
-  const setThemeName = useCallback((name: ThemeName) => setThemeNameState(name), []);
+  const setThemeName = useCallback(
+    (name: ThemeName) => {
+      if (name === 'lane' || name === 'custom') {
+        setCustomPreset(name);
+        setModeState(isDarkTheme(name, customBg) ? 'dark' : 'light');
+        setUltraRequested(false);
+        return;
+      }
+      setCustomPreset(null);
+      if (name === 'light') {
+        setModeState('light');
+        setUltraRequested(false);
+      } else if (name === 'ultra') {
+        setModeState('dark');
+        setUltraRequested(true);
+      } else {
+        setModeState('dark');
+        setUltraRequested(false);
+      }
+    },
+    [customBg],
+  );
   const setAccent = useCallback((color: string) => {
     if (/^#[0-9a-f]{6}$/i.test(color)) setAccentState(color);
   }, []);
@@ -611,11 +733,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     if (/^#[0-9a-f]{6}$/i.test(color)) setCustomBgState(color);
   }, []);
   const toggleTheme = useCallback(() => {
-    setThemeNameState(isDark ? 'light' : 'dark');
+    setCustomPreset(null);
+    setUltraRequested(false);
+    setModeState(isDark ? 'light' : 'dark');
   }, [isDark]);
   const toggleUltra = useCallback(() => {
-    setThemeNameState((prev) => (prev === 'ultra' ? 'dark' : 'ultra'));
+    setCustomPreset(null);
+    setModeState('dark');
+    setUltraRequested((prev) => !prev);
   }, []);
+  const cycleTheme = useCallback(() => {
+    setCustomPreset(null);
+    const next = nextTheme(mode, isUltra);
+    setModeState(next.mode);
+    setUltraRequested(next.ultra);
+  }, [mode, isUltra]);
 
   const antdThemeConfig = useMemo(
     () => buildAntdThemeConfig(themeName, accent, customBg),
@@ -630,10 +762,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setAccent,
       customBg,
       setCustomBg,
+      mode,
       isDark,
       isUltra,
       toggleTheme,
       toggleUltra,
+      cycleTheme,
       antdThemeConfig,
     }),
     [
@@ -643,10 +777,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setAccent,
       customBg,
       setCustomBg,
+      mode,
       isDark,
       isUltra,
       toggleTheme,
       toggleUltra,
+      cycleTheme,
       antdThemeConfig,
     ],
   );

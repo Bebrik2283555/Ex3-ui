@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,6 +28,11 @@ import (
 const (
 	subMihomoPath      = "/mihomo/"
 	subClashLegacyPath = "/clash-legacy/"
+
+	// Which subscription format the route that rendered the page serves.
+	subPageFormatRaw   = "raw"
+	subPageFormatJSON  = "json"
+	subPageFormatClash = "clash"
 )
 
 // writeSubError translates a service-layer result into an HTTP response.
@@ -37,7 +40,7 @@ const (
 // client, never-existed id) and becomes 404. A real error becomes 500. No
 // body — VPN clients only look at the status.
 func writeSubError(c *gin.Context, err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, errWireguardDeviceUnavailable) {
 		c.Status(http.StatusNotFound)
 		return
 	}
@@ -92,9 +95,11 @@ type SUBController struct {
 
 	subTemplateMu    sync.RWMutex
 	subTemplateCache map[string]*cachedSubTemplate
-	subLimiter       *subRateLimiter
 
 	releaseSettingsCache func()
+
+	rateLimiter       *subRateLimiter
+	trustedProxyCIDRs string
 }
 
 type subControllerConfig struct {
@@ -139,9 +144,21 @@ type subControllerConfig struct {
 
 	subIncyEnableRouting bool
 	subIncyRoutingRules  string
+
+	rateLimiter       *subRateLimiter
+	trustedProxyCIDRs string
 }
 
 type SUBControllerOption func(*subControllerConfig)
+
+// WithSUBRateLimit installs the per-client subscription rate limit guard.
+// A nil limiter keeps the historical unlimited behavior.
+func WithSUBRateLimit(limiter *subRateLimiter, trustedProxyCIDRs string) SUBControllerOption {
+	return func(c *subControllerConfig) {
+		c.rateLimiter = limiter
+		c.trustedProxyCIDRs = trustedProxyCIDRs
+	}
+}
 
 func WithSUBPath(value string) SUBControllerOption {
 	return func(config *subControllerConfig) { config.subPath = value }
@@ -353,8 +370,10 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		subClashService: NewSubClashService(config.subClashEnableRouting, config.subClashRules, config.subClashRemoteDNS, sub),
 
 		subTemplateCache:     map[string]*cachedSubTemplate{},
-		subLimiter:           newSubRateLimiter(),
 		releaseSettingsCache: releaseSettingsCache,
+
+		rateLimiter:       config.rateLimiter,
+		trustedProxyCIDRs: config.trustedProxyCIDRs,
 	}
 	a.initRouter(g)
 	return a
@@ -363,23 +382,25 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 // initRouter registers HTTP routes for subscription links and JSON endpoints
 // on the provided router group.
 func (a *SUBController) initRouter(g *gin.RouterGroup) {
-	gLink := g.Group(a.subPath, a.subLimiter.middleware(a.subClientIP), setNoCacheHeaders)
+	// Static assets mount on the engine outside this group: cheap, no DB reads, intentionally unguarded.
+	g.Use(subRateLimitGuard(a.rateLimiter, a.trustedProxyCIDRs))
+	gLink := g.Group(a.subPath, setNoCacheHeaders)
 	gLink.GET(":subid", a.subs)
 	gLink.HEAD(":subid", a.subs)
 	gLink.GET(":subid/hwid-status", a.hwidStatus)
 	gLink.HEAD(":subid/hwid-status", a.hwidStatus)
 	if a.jsonEnabled {
-		gJson := g.Group(a.subJsonPath, a.subLimiter.middleware(a.subClientIP), setNoCacheHeaders)
+		gJson := g.Group(a.subJsonPath, setNoCacheHeaders)
 		gJson.GET(":subid", a.subJsons)
 		gJson.HEAD(":subid", a.subJsons)
 	}
 	if a.throneEnabled {
-		gThrone := g.Group(a.subThronePath, a.subLimiter.middleware(a.subClientIP))
+		gThrone := g.Group(a.subThronePath)
 		gThrone.GET(":subid", a.subThrones)
 		gThrone.HEAD(":subid", a.subThrones)
 	}
 	if a.clashEnabled {
-		gClash := g.Group(a.subClashPath, a.subLimiter.middleware(a.subClientIP), setNoCacheHeaders)
+		gClash := g.Group(a.subClashPath, setNoCacheHeaders)
 		gClash.GET(":subid", a.subClashs)
 		gClash.HEAD(":subid", a.subClashs)
 		if sameSubscriptionPath(a.subClashPath, subMihomoPath) {
@@ -387,14 +408,14 @@ func (a *SUBController) initRouter(g *gin.RouterGroup) {
 		} else if owner := a.configuredSubscriptionPathOwner(subMihomoPath); owner != "" {
 			logger.Warningf("Mihomo subscription alias %q is unavailable because it conflicts with the configured %s path", subMihomoPath, owner)
 		} else {
-			gMihomo := g.Group(subMihomoPath, a.subLimiter.middleware(a.subClientIP), setNoCacheHeaders)
+			gMihomo := g.Group(subMihomoPath, setNoCacheHeaders)
 			gMihomo.GET(":subid", a.subClashs)
 			gMihomo.HEAD(":subid", a.subClashs)
 		}
 		if owner := a.configuredSubscriptionPathOwner(subClashLegacyPath); owner != "" {
 			logger.Warningf("Legacy Clash subscription alias %q is unavailable because it conflicts with the configured %s path", subClashLegacyPath, owner)
 		} else {
-			gLegacy := g.Group(subClashLegacyPath, a.subLimiter.middleware(a.subClientIP), setNoCacheHeaders)
+			gLegacy := g.Group(subClashLegacyPath, setNoCacheHeaders)
 			gLegacy.GET(":subid", a.subClashLegacy)
 			gLegacy.HEAD(":subid", a.subClashLegacy)
 		}
@@ -427,7 +448,7 @@ func (a *SUBController) configuredSubscriptionPathOwner(candidate string) string
 // info is for the content a client app imports — the raw subscription body. A
 // browser viewing the HTML info page gets clean, name-only remarks (usage is
 // shown in the page summary).
-func (a *SUBController) maybeServeSubPage(c *gin.Context) bool {
+func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	accept := c.GetHeader("Accept")
 	wantsHTML := strings.Contains(strings.ToLower(accept), "text/html") || c.Query("html") == "1" || strings.EqualFold(c.Query("view"), "html")
 	if !wantsHTML {
@@ -437,6 +458,7 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context) bool {
 	if !ok {
 		return true
 	}
+	page.Format = format
 	a.serveSubPage(c, page.BasePath, page)
 	return true
 }
@@ -451,6 +473,8 @@ func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	}
 	info := a.subPageContext(page)
 	delete(info, "links")
+	delete(info, "linkRemarks")
+	delete(info, "subFormat")
 	info["emails"] = dedupeEmails(page.Emails)
 	c.JSON(http.StatusOK, info)
 	return true
@@ -460,7 +484,9 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	subId := c.Param("subid")
 	_, host, _, hostHeader := a.subService.ResolveRequest(c)
 	subReq := a.subService.ForRequest(host)
+	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
+	subReq.linkRemarks = map[string]string{}
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
 		writeSubError(c, err)
@@ -503,21 +529,26 @@ func dedupeEmails(emails []string) []string {
 // subs handles HTTP requests for subscription links, returning either HTML page or base64-encoded subscription data.
 func (a *SUBController) subs(c *gin.Context) {
 	userAgent := c.GetHeader("User-Agent")
-	// The gate runs before every branch: the HTML page and ?format=info both
-	// carry per-subscriber data and links, so leaving them ungated let a device
-	// over its limit read the whole subscription (#audit).
-	if !a.enforceHwid(c) {
+	format := hwidLinks
+	if shouldAutoServeClash(a.subClashAutoDetect, a.clashEnabled, false, userAgent, a.clashUserAgent) {
+		format = hwidClash
+	} else if shouldAutoServeJson(a.jsonAutoDetect, a.jsonEnabled, false, userAgent, a.jsonUserAgent) {
+		format = hwidJSONArray
+	}
+	// Run the HWID gate before every branch: the HTML page and ?format=info
+	// both carry per-subscriber data and links (#audit).
+	if !a.enforceHwid(c, format) {
 		return
 	}
 	if a.maybeServeSubInfo(c) {
 		logSubscriptionRoute(userAgent, "info")
 		return
 	}
-	if a.maybeServeSubPage(c) {
+	if a.maybeServeSubPage(c, subPageFormatRaw) {
 		logSubscriptionRoute(userAgent, "html")
 		return
 	}
-	if shouldAutoServeClash(a.subClashAutoDetect, a.clashEnabled, false, userAgent, a.clashUserAgent) && a.serveClashBody(c, false, false) {
+	if format == hwidClash && a.serveClashBody(c, false, false) {
 		a.recordSubscriptionFetch(c)
 		logSubscriptionRoute(userAgent, "clash")
 		return
@@ -531,8 +562,10 @@ func (a *SUBController) subs(c *gin.Context) {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	subReq := a.subService.ForRequest(host)
+	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = true
 	subReq.omitServerDescription = !IsHappClient(userAgent) && !IsIncyClient(userAgent)
+	subReq.ss2022Base64Userinfo = IsShadowrocketClient(userAgent)
 	subs, _, _, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
 		writeSubError(c, err)
@@ -573,7 +606,7 @@ func (a *SUBController) subs(c *gin.Context) {
 // all qWDTT/olcRTC/CSQTT links, regardless of the generic sidecar toggle.
 func (a *SUBController) subThrones(c *gin.Context) {
 	userAgent := c.GetHeader("User-Agent")
-	if !a.enforceHwid(c) {
+	if !a.enforceHwid(c, hwidLinks) {
 		return
 	}
 	subId := c.Param("subid")
@@ -767,17 +800,19 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"subUrl":        page.SubUrl,
 		"subJsonUrl":    page.SubJsonUrl,
 		"subClashUrl":   page.SubClashUrl,
+		"subFormat":     page.Format,
 		"subTitle":      page.SubTitle,
 		"subSupportUrl": page.SubSupportUrl,
 		"subUpdates":    updateHours,
 		"links":         page.Result,
 		"emails":        page.Emails,
+		"linkRemarks":   page.LinkRemarks,
 		"datepicker":    datepicker,
 		"announce":      page.SubAnnounce,
 	}
 }
 
-func (a *SUBController) enforceHwid(c *gin.Context) bool {
+func (a *SUBController) enforceHwid(c *gin.Context, format hwidResponseFormat) bool {
 	result, err := a.clientService.EnforceHwidForSubID(c.Param("subid"), service.HwidRequest{
 		Hwid:        c.GetHeader("X-HWID"),
 		UserAgent:   c.GetHeader("User-Agent"),
@@ -789,17 +824,20 @@ func (a *SUBController) enforceHwid(c *gin.Context) bool {
 		writeSubError(c, err)
 		return false
 	}
-	applyHwidHeaders(c, result)
 	if !result.Allowed {
-		c.Status(http.StatusNotFound)
+		a.writeHwidRejection(c, result, format)
 		return false
 	}
+	applyHwidHeaders(c, result)
 	return true
 }
 
 func applyHwidHeaders(c *gin.Context, result service.HwidGateResult) {
 	if result.Active {
 		c.Header("X-Hwid-Active", "true")
+	}
+	if result.Blocked {
+		c.Header("X-Hwid-Blocked", "true")
 	}
 	if result.NotSupported {
 		c.Header("X-Hwid-Not-Supported", "true")
@@ -810,35 +848,6 @@ func applyHwidHeaders(c *gin.Context, result service.HwidGateResult) {
 	if result.MaxDevicesReached {
 		c.Header("X-Hwid-Max-Devices-Reached", "true")
 	}
-}
-
-// subClientIP resolves the address the subscription rate limiter buckets on.
-// The socket peer is authoritative; X-Forwarded-For and X-Real-IP are honored
-// only when that peer is inside the configured trustedProxyCIDRs, so a spoofed
-// header cannot mint a fresh bucket per request.
-func (a *SUBController) subClientIP(c *gin.Context) string {
-	remote := hostFromRemoteAddr(c.Request.RemoteAddr)
-	if !a.subService.forwardedClientTrusted(c) {
-		return remote
-	}
-	forwarded := c.GetHeader("X-Forwarded-For")
-	if idx := strings.LastIndex(forwarded, ","); idx >= 0 {
-		// Our proxy appends the peer it saw as the right-most entry.
-		forwarded = forwarded[idx+1:]
-	}
-	for _, candidate := range []string{forwarded, c.GetHeader("X-Real-IP")} {
-		if ip, err := netip.ParseAddr(strings.TrimSpace(candidate)); err == nil {
-			return ip.Unmap().String()
-		}
-	}
-	return remote
-}
-
-func hostFromRemoteAddr(remoteAddr string) string {
-	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		return host
-	}
-	return remoteAddr
 }
 
 // hwidStatus serves read-only device-slot counters for a subscription. It
@@ -906,7 +915,7 @@ func (a *SUBController) loadSubTemplate(themeDir string) (*template.Template, er
 // subJsons handles HTTP requests for JSON subscription configurations. The
 // device limit is enforced on every body route, ?view=raw included (#GHSA-7ww3).
 func (a *SUBController) subJsons(c *gin.Context) {
-	if !a.enforceHwid(c) {
+	if !a.enforceHwid(c, hwidJSON) {
 		return
 	}
 	if strings.EqualFold(c.Query("view"), "raw") {
@@ -916,7 +925,7 @@ func (a *SUBController) subJsons(c *gin.Context) {
 		a.recordSubscriptionFetch(c)
 		return
 	}
-	if a.maybeServeSubPage(c) {
+	if a.maybeServeSubPage(c, subPageFormatJSON) {
 		return
 	}
 	a.serveJson(c, a.jsonAlwaysArray, "text/plain; charset=utf-8")
@@ -932,7 +941,7 @@ func (a *SUBController) serveJson(c *gin.Context, alwaysReturnArray bool, conten
 func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, contentType string, rawDownload bool) bool {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
-	jsonSub, header, err := a.subJsonService.GetJson(subId, host, alwaysReturnArray)
+	jsonSub, header, err := a.subJsonService.GetJson(subId, host, alwaysReturnArray, c.Query("wgDevice"))
 	if err != nil {
 		writeSubError(c, err)
 		return true
@@ -965,7 +974,7 @@ func (a *SUBController) subClashLegacy(c *gin.Context) {
 }
 
 func (a *SUBController) subClash(c *gin.Context, legacy bool) {
-	if !a.enforceHwid(c) {
+	if !a.enforceHwid(c, hwidClash) {
 		return
 	}
 	if strings.EqualFold(c.Query("view"), "raw") {
@@ -975,7 +984,7 @@ func (a *SUBController) subClash(c *gin.Context, legacy bool) {
 		a.recordSubscriptionFetch(c)
 		return
 	}
-	if a.maybeServeSubPage(c) {
+	if a.maybeServeSubPage(c, subPageFormatClash) {
 		return
 	}
 	if !a.serveClashBody(c, false, legacy) {
@@ -989,10 +998,12 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	var clashSub, header string
 	var err error
+	clashService := *a.subClashService
+	clashService.SubService = a.subClashService.SubService.ForWireguardDevice(c.Query("wgDevice"))
 	if legacy {
-		clashSub, header, err = a.subClashService.GetClashLegacy(subId, host)
+		clashSub, header, err = clashService.GetClashLegacy(subId, host)
 	} else {
-		clashSub, header, err = a.subClashService.GetClash(subId, host)
+		clashSub, header, err = clashService.GetClash(subId, host)
 	}
 	if err != nil {
 		if errors.Is(err, errNoLegacyClashProxies) {
@@ -1025,7 +1036,11 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 
 func builtinProfileURL(c *gin.Context, scheme, hostWithPort string) string {
 	// Drop download/format selectors so the opt-in link always opens the HTML page.
-	return fmt.Sprintf("%s://%s%s?html=1", scheme, hostWithPort, c.Request.URL.EscapedPath())
+	profileURL := fmt.Sprintf("%s://%s%s?html=1", scheme, hostWithPort, c.Request.URL.EscapedPath())
+	if device := c.Query("wgDevice"); device != "" {
+		profileURL += "&wgDevice=" + url.QueryEscape(device)
+	}
+	return profileURL
 }
 
 // ApplyCommonHeaders sets common HTTP headers for subscription responses including user info, update interval, and profile title.
