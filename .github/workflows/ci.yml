@@ -343,9 +343,9 @@ jobs:
       - name: Race + shuffle
         run: |
           go list ./... | grep -v '/frontend/node_modules/' > /tmp/go-packages.txt
-          # internal/web/service runs ~10x slower under -race and overruns the 10m default.
+          # internal/web/service runs ~10x slower under -race (especially with pure-Go glebarez/sqlite).
           mapfile -t go_packages < /tmp/go-packages.txt
-          go test -race -shuffle=on -count=1 -timeout 25m "${go_packages[@]}"
+          go test -race -shuffle=on -count=1 -timeout 45m "${go_packages[@]}"
 
   # A real master and node panel, each its own process, driven through node sync.
   # A SKIP here means the binary was never handed over, so it fails the job.
