@@ -79,9 +79,9 @@ func validateOLCRTC(inst Instance, name string) error {
 		return fmt.Errorf("%s: room id is required", name)
 	}
 	switch cfg.Provider {
-	case "jitsi", "telemost", "wbstream", "salutejazz", "vkcalls", "mtslink", "max":
+	case "jitsi", "telemost", "wbstream", "salutejazz", "vkcalls", "mtslink", "dion", "max":
 	default:
-		return fmt.Errorf("%s: provider must be one of jitsi, telemost, wbstream, salutejazz, vkcalls, mtslink, max", name)
+		return fmt.Errorf("%s: provider must be one of jitsi, telemost, wbstream, salutejazz, vkcalls, mtslink, dion, max", name)
 	}
 	if cfg.Provider == "max" && strings.TrimSpace(cfg.AuthToken) == "" {
 		return fmt.Errorf("%s: max requires auth token", name)
@@ -189,8 +189,51 @@ func validateOLCRTCRoomID(provider, raw, name string) error {
 		if room == "any" {
 			return fmt.Errorf("%s: room id is required", name)
 		}
+	case "dion":
+		if !isValidDionRoom(room) {
+			return fmt.Errorf("%s: dion room id must be a slug, dion://<slug> or https://dion.vc/event/<slug>", name)
+		}
 	}
 	return nil
+}
+
+func isValidDionSlug(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidDionRoom(room string) bool {
+	if !strings.Contains(room, "://") {
+		return isValidDionSlug(room)
+	}
+	u, err := url.Parse(room)
+	if err != nil {
+		return false
+	}
+	switch u.Scheme {
+	case "dion":
+		return isValidDionSlug(u.Host)
+	case "https":
+		if u.Host != "dion.vc" {
+			return false
+		}
+		rest, ok := strings.CutPrefix(u.Path, "/event/")
+		if !ok {
+			return false
+		}
+		return isValidDionSlug(strings.TrimSuffix(rest, "/"))
+	default:
+		return false
+	}
 }
 
 func validateOLCRTCTransport(cfg *OLCRTCConfig, name string) error {
@@ -207,7 +250,7 @@ func validateOLCRTCTransport(cfg *OLCRTCConfig, name string) error {
 		}
 	case "vp8channel":
 		switch cfg.Provider {
-		case "jitsi", "telemost", "wbstream", "vkcalls", "mtslink":
+		case "jitsi", "telemost", "wbstream", "vkcalls", "mtslink", "dion":
 		default:
 			return fmt.Errorf("%s: transport vp8channel is not supported by provider %s", name, cfg.Provider)
 		}

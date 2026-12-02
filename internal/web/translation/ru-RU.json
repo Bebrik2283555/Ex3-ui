@@ -934,12 +934,21 @@
         "invalidRoomSalutejazz": "Для SaluteJazz нужен формат <code>:<password> (строчные латинские буквы и цифры)",
         "invalidRoomMtslink": "Для MTS Link нужна ссылка на встречу вида https://my.mts-link.ru/j/<owner>/<event>",
         "invalidRoomJitsi": "Для Jitsi нужен формат host/room или https://host/room",
+        "invalidRoomDion": "Для DION нужен slug, dion://<slug> или https://dion.vc/event/<slug>",
         "dtlsProfile": "Профиль DTLS",
         "dtlsProfileTip": "Отпечаток ClientHello для DTLS-рукопожатия.",
         "dtlsProfileDefault": "По умолчанию (стандартный)",
         "dtlsProfileOff": "Отключён",
         "udpEnabled": "UDP-релей (звонки/игры)",
-        "udpEnabledTip": "Включить передачу UDP ASSOCIATE (SOCKS5) через туннель."
+        "udpEnabledTip": "Включить передачу UDP ASSOCIATE (SOCKS5) через туннель.",
+        "vkAccountWarning": "Аккаунты VK сервера и клиента (Rawline) должны отличаться: при входе под одним аккаунтом участники звонка конфликтуют и туннель не подключится.",
+        "vkAuthTokenTip": "Укажите user access_token (vk1.a...), cookie с remixsid=... или вставьте итоговую ссылку после авторизации VK OAuth — токен извлечётся автоматически.",
+        "vkAuthTokenExtra": "Нажмите «Войти в аккаунт VK», разрешите доступ в браузере и скопируйте ссылку из адресной строки — поле само извлечёт access_token.",
+        "vkSignIn": "Войти в аккаунт VK",
+        "vkPasteToken": "Вставить из буфера",
+        "vkTokenExtracted": "Токен VK извлечён в поле Auth Token.",
+        "vkClipboardEmpty": "В буфере обмена не найден токен VK (access_token или remixsid).",
+        "vkClipboardDenied": "Браузер запретил чтение буфера — вставьте ссылку или токен в поле выше вручную."
       }
     },
     "clients": {

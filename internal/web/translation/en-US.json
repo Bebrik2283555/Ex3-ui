@@ -934,12 +934,21 @@
         "invalidRoomSalutejazz": "SaluteJazz requires <code>:<password> (lowercase letters and digits)",
         "invalidRoomMtslink": "MTS Link requires an event link like https://my.mts-link.ru/j/<owner>/<event>",
         "invalidRoomJitsi": "Jitsi requires host/room or https://host/room",
+        "invalidRoomDion": "DION requires a slug, dion://<slug> or https://dion.vc/event/<slug>",
         "dtlsProfile": "DTLS profile",
         "dtlsProfileTip": "ClientHello fingerprint used during the DTLS handshake.",
         "dtlsProfileDefault": "Default (stock)",
         "dtlsProfileOff": "Off",
         "udpEnabled": "UDP relay (calls/games)",
-        "udpEnabledTip": "Enable lossy SOCKS5 UDP ASSOCIATE forwarding through the tunnel."
+        "udpEnabledTip": "Enable lossy SOCKS5 UDP ASSOCIATE forwarding through the tunnel.",
+        "vkAccountWarning": "Server and client (Rawline) must use different VK accounts: signing in with the same account causes a participant conflict and breaks the tunnel.",
+        "vkAuthTokenTip": "Paste a VK user access_token (vk1.a...), a cookie header with remixsid=..., or the full VK OAuth blank.html#access_token=... redirect URL.",
+        "vkAuthTokenExtra": "Click Sign in to VK, authorize in the opened tab, copy the address bar URL, and paste it below (the token is extracted automatically).",
+        "vkSignIn": "Sign in to VK account",
+        "vkPasteToken": "Paste from clipboard",
+        "vkTokenExtracted": "VK token extracted into Auth Token.",
+        "vkClipboardEmpty": "No VK token (access_token or remixsid) found in the clipboard.",
+        "vkClipboardDenied": "Clipboard access denied by browser — paste the URL or token manually."
       }
     },
     "clients": {

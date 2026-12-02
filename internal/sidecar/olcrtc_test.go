@@ -56,6 +56,9 @@ func TestValidateOLCRTCGhostlaneMatrix(t *testing.T) {
 		{"salutejazz datachannel", "salutejazz", "datachannel", func(c *OLCRTCConfig) { c.RoomID = "abc123:pass" }},
 		{"vkcalls vp8channel", "vkcalls", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "https://vk.ru/call/join/xyz" }},
 		{"mtslink vp8channel", "mtslink", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "https://my.mts-link.ru/j/org/ev" }},
+		{"dion vp8channel slug", "dion", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "abc-def_123" }},
+		{"dion vp8channel url", "dion", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "https://dion.vc/event/abc-def?showWeb=true" }},
+		{"dion vp8channel scheme", "dion", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "dion://abc-def" }},
 		{"max datachannel with token", "max", "datachannel", func(c *OLCRTCConfig) { c.AuthToken = "max-sess"; c.RoomID = "https://max.ru/joincall/abc" }},
 		{"ice local ipv4 + dtls chrome138", "vkcalls", "vp8channel", func(c *OLCRTCConfig) {
 			c.RoomID = "https://vk.ru/call/join/xyz"
@@ -96,6 +99,8 @@ func TestValidateOLCRTCGhostlaneMatrix(t *testing.T) {
 		{"vkcalls videochannel", "vkcalls", "videochannel", "not supported by provider vkcalls", nil},
 		{"mtslink datachannel", "mtslink", "datachannel", "not supported by provider mtslink", nil},
 		{"mtslink videochannel", "mtslink", "videochannel", "not supported by provider mtslink", nil},
+		{"dion datachannel", "dion", "datachannel", "not supported by provider dion", nil},
+		{"dion invalid room url", "dion", "vp8channel", "dion.vc/event/<slug>", func(c *OLCRTCConfig) { c.RoomID = "https://example.com/event/abc" }},
 		{"max without token", "max", "datachannel", "max requires auth token", nil},
 		{"max vp8channel with token", "max", "vp8channel", "not supported by provider max", func(c *OLCRTCConfig) { c.AuthToken = "tok" }},
 		{"bad video codec", "jitsi", "videochannel", "video codec", func(c *OLCRTCConfig) { c.VideoCodec = "h265" }},
@@ -452,5 +457,19 @@ func TestOLCRTCLinksAndHelpers(t *testing.T) {
 	}
 	if qi, err := InstanceFromInbound(qwdttOverride); err != nil || qi.Listen != "192.0.2.9" || qi.Port != 56111 {
 		t.Fatalf("qwdtt listenAddr override = (%+v, %v)", qi, err)
+	}
+
+	vkInbound := &model.Inbound{
+		Id:       32,
+		Protocol: model.OLCRTC,
+		Settings: `{"sidecar":{"provider":"vkcalls","transport":"vp8channel","roomId":"https://vk.ru/call/join/xyz","authToken":"  https://oauth.vk.ru/blank.html#access_token=vk1.a.test_tok&expires_in=0&user_id=123  "}}`,
+	}
+	normalized, err := Normalize(vkInbound)
+	if err != nil {
+		t.Fatalf("Normalize(vkcalls redirect) failed: %v", err)
+	}
+	vkInbound.Settings = normalized
+	if inst, err := InstanceFromInbound(vkInbound); err != nil || inst.OLCRTC.AuthToken != "vk1.a.test_tok" {
+		t.Fatalf("normalized vkcalls AuthToken = %q, err=%v; want vk1.a.test_tok", inst.OLCRTC.AuthToken, err)
 	}
 }

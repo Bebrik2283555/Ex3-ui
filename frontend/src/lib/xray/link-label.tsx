@@ -57,6 +57,7 @@ const OLCRTC_PROVIDER_LABELS: Record<string, string> = {
   max: 'Max',
   jitsi: 'Jitsi',
   mtslink: 'MTSLink',
+  dion: 'DION',
   wbstream: 'WBStream',
 };
 
@@ -67,6 +68,7 @@ const OLCRTC_PROVIDER_COLORS: Record<string, string> = {
   Max: 'purple',
   Jitsi: 'geekblue',
   MTSLink: 'volcano',
+  DION: 'cyan',
   WBStream: 'magenta',
 };
 

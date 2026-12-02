@@ -1,7 +1,7 @@
-import { useEffect, useId } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Form, Input, InputNumber, Select, Space, Switch } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { LoginOutlined, ReloadOutlined, SnippetsOutlined } from '@ant-design/icons';
 import { useFormContext, useWatch } from 'react-hook-form';
 
 import { FormField } from '@/components/form/rhf';
@@ -22,6 +22,7 @@ const TRANSPORTS_BY_PROVIDER: Record<string, readonly string[]> = {
   salutejazz: ['datachannel'],
   vkcalls: ['vp8channel'],
   mtslink: ['vp8channel'],
+  dion: ['vp8channel'],
   max: ['datachannel'],
 };
 const DEFAULT_TRANSPORTS = ['datachannel', 'vp8channel', 'seichannel', 'videochannel'] as const;
@@ -34,9 +35,38 @@ const ROOM_PLACEHOLDER_BY_PROVIDER: Record<string, string> = {
   salutejazz: 'code:password',
   vkcalls: 'https://vk.ru/call/join/...',
   mtslink: 'https://my.mts-link.ru/j/...',
+  dion: 'https://dion.vc/event/...',
   max: 'https://max.ru/joincall/...',
   wbstream: 'room id',
 };
+
+export const VK_OAUTH_AUTHORIZE_URL =
+  'https://oauth.vk.ru/authorize?client_id=6287487&display=page&redirect_uri=https%3A%2F%2Foauth.vk.ru%2Fblank.html&response_type=token&scope=messages&v=5.199';
+
+export function extractVkAuthToken(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('{') || trimmed.includes('remixsid=')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      const frag = parsed.hash.replace(/^#/, '');
+      const fromHash = new URLSearchParams(frag).get('access_token')?.trim();
+      if (fromHash) return fromHash;
+      const fromQuery = parsed.searchParams.get('access_token')?.trim();
+      if (fromQuery) return fromQuery;
+    }
+  } catch {
+    // Not a full URL; check bare query/hash parameters below.
+  }
+  const bare = trimmed.replace(/^[#?]/, '');
+  if (bare.includes('access_token=')) {
+    const fromBare = new URLSearchParams(bare).get('access_token')?.trim();
+    if (fromBare) return fromBare;
+  }
+  return trimmed;
+}
 
 function invalidOlcrtcRoomKey(provider: string, raw: unknown): string | null {
   if (typeof raw !== 'string') return 'pages.inbounds.sidecar.requiredRoom';
@@ -99,6 +129,25 @@ function invalidOlcrtcRoomKey(provider: string, raw: unknown): string | null {
         return 'pages.inbounds.sidecar.invalidRoomJitsi';
       }
       return null;
+    }
+    case 'dion': {
+      const validSlug = (s: string) => /^[a-zA-Z0-9_-]+$/.test(s);
+      if (!room.includes('://')) {
+        return validSlug(room) ? null : 'pages.inbounds.sidecar.invalidRoomDion';
+      }
+      try {
+        const u = new URL(room);
+        if (u.protocol === 'dion:') {
+          return validSlug(u.host) ? null : 'pages.inbounds.sidecar.invalidRoomDion';
+        }
+        if (u.protocol === 'https:' && u.host === 'dion.vc' && u.pathname.startsWith('/event/')) {
+          const slug = u.pathname.slice('/event/'.length).replace(/\/$/, '');
+          return validSlug(slug) ? null : 'pages.inbounds.sidecar.invalidRoomDion';
+        }
+      } catch {
+        return 'pages.inbounds.sidecar.invalidRoomDion';
+      }
+      return 'pages.inbounds.sidecar.invalidRoomDion';
     }
     default:
       return null;
@@ -394,9 +443,67 @@ function OlcrtcSettingsFields() {
   const authToken = (useWatch({ control, name: 'settings.sidecar.authToken' }) ?? '') as string;
   const transport = (useWatch({ control, name: 'settings.sidecar.transport' }) ??
     DEFAULT_TRANSPORT) as string;
-  const showAuthToken = provider === 'max' || provider === 'wbstream' || !isBlank(authToken);
+  const showAuthToken =
+    provider === 'max' ||
+    provider === 'wbstream' ||
+    (provider !== 'vkcalls' && !isBlank(authToken));
   const roomPlaceholder =
     ROOM_PLACEHOLDER_BY_PROVIDER[provider] ?? 'https://meet.jit.si/room or room id';
+  const [awaitingVkOAuth, setAwaitingVkOAuth] = useState(false);
+  const [vkFeedback, setVkFeedback] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
+
+  const applyVkToken = useCallback(
+    (raw: string): boolean => {
+      const extracted = extractVkAuthToken(raw);
+      const looksLikeToken =
+        extracted.includes('remixsid=') ||
+        extracted.startsWith('vk1.') ||
+        extracted.startsWith('{') ||
+        raw.includes('access_token=');
+      if (!extracted || !looksLikeToken) return false;
+      setValue('settings.sidecar.authToken', extracted, {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+      setVkFeedback({ type: 'success', text: t('pages.inbounds.sidecar.vkTokenExtracted') });
+      setAwaitingVkOAuth(false);
+      return true;
+    },
+    [setValue, t],
+  );
+
+  useEffect(() => {
+    if (provider !== 'vkcalls' || !awaitingVkOAuth) return;
+    const onFocus = async () => {
+      try {
+        if (!navigator.clipboard?.readText || !navigator.permissions?.query) return;
+        const perm = await navigator.permissions.query({
+          name: 'clipboard-read' as PermissionName,
+        });
+        if (perm.state !== 'granted') return;
+        const text = await navigator.clipboard.readText();
+        applyVkToken(text);
+      } catch {
+        // Ignore silent focus-clipboard errors; manual button remains available.
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [provider, awaitingVkOAuth, applyVkToken]);
+
+  useEffect(() => {
+    if (provider !== 'vkcalls' || !authToken || !authToken.includes('access_token=')) return;
+    const extracted = extractVkAuthToken(authToken);
+    if (extracted !== authToken) {
+      setValue('settings.sidecar.authToken', extracted, {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+    }
+  }, [provider, authToken, setValue]);
 
   return (
     <>
@@ -415,6 +522,7 @@ function OlcrtcSettingsFields() {
             { value: 'salutejazz', label: 'SaluteJazz' },
             { value: 'vkcalls', label: 'VK Calls' },
             { value: 'mtslink', label: 'MTS Link' },
+            { value: 'dion', label: 'DION' },
             { value: 'max', label: 'MAX Calls' },
           ]}
         />
@@ -590,6 +698,70 @@ function OlcrtcSettingsFields() {
           ]}
         />
       </FormField>
+
+      {provider === 'vkcalls' && (
+        <>
+          <Alert
+            style={{ marginBottom: 16 }}
+            type="warning"
+            showIcon
+            title={t('pages.inbounds.sidecar.vkAccountWarning')}
+          />
+
+          <FormField
+            name={['settings', 'sidecar', 'authToken']}
+            label={t('pages.inbounds.sidecar.authToken')}
+            tooltip={t('pages.inbounds.sidecar.vkAuthTokenTip')}
+            extra={t('pages.inbounds.sidecar.vkAuthTokenExtra')}
+          >
+            <Input.Password placeholder="vk1.a... / https://oauth.vk.ru/blank.html#access_token=... / remixsid=..." />
+          </FormField>
+
+          <Form.Item label=" ">
+            <Space wrap size="small">
+              <Button
+                icon={<LoginOutlined aria-hidden />}
+                onClick={() => {
+                  setVkFeedback(null);
+                  setAwaitingVkOAuth(true);
+                  window.open(VK_OAUTH_AUTHORIZE_URL, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                {t('pages.inbounds.sidecar.vkSignIn')}
+              </Button>
+              <Button
+                icon={<SnippetsOutlined aria-hidden />}
+                onClick={async () => {
+                  try {
+                    const text = await navigator.clipboard.readText();
+                    if (!applyVkToken(text)) {
+                      setVkFeedback({
+                        type: 'warning',
+                        text: t('pages.inbounds.sidecar.vkClipboardEmpty'),
+                      });
+                    }
+                  } catch {
+                    setVkFeedback({
+                      type: 'warning',
+                      text: t('pages.inbounds.sidecar.vkClipboardDenied'),
+                    });
+                  }
+                }}
+              >
+                {t('pages.inbounds.sidecar.vkPasteToken')}
+              </Button>
+            </Space>
+            {vkFeedback && (
+              <Alert
+                style={{ marginTop: 8 }}
+                type={vkFeedback.type}
+                showIcon
+                title={vkFeedback.text}
+              />
+            )}
+          </Form.Item>
+        </>
+      )}
 
       <FormField
         name={['settings', 'sidecar', 'udpEnabled']}

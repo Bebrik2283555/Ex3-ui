@@ -1,13 +1,13 @@
 import { Form } from 'antd';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { describe, expect, it } from 'vitest';
 
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { createDefaultOlcrtcInboundSettings } from '@/lib/xray/inbound-defaults';
-import SidecarFields from '@/pages/inbounds/form/protocols/sidecar';
+import SidecarFields, { extractVkAuthToken } from '@/pages/inbounds/form/protocols/sidecar';
 import type { InboundFormValues } from '@/schemas/forms/inbound-form';
 import {
   OlcrtcInboundSettingsSchema,
@@ -66,6 +66,7 @@ describe('Ghostlane olcRTC schema and defaults', () => {
       'salutejazz',
       'vkcalls',
       'mtslink',
+      'dion',
       'max',
     ] as const) {
       const parsed = OlcrtcSettingsSchema.parse({
@@ -109,13 +110,28 @@ describe('Ghostlane olcRTC schema and defaults', () => {
     await waitFor(() => {
       expect(formMethods?.getValues('settings.sidecar.transport' as never)).toBe('vp8channel');
     });
-    expect(view.queryByLabelText('Auth / account token')).toBeNull();
+    expect(view.getByText(/different VK accounts/i)).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Sign in to VK account' })).toBeTruthy();
+    const tokenInput = view.getByLabelText('Auth / account token');
+    expect(tokenInput).toBeTruthy();
+
+    fireEvent.change(tokenInput, {
+      target: {
+        value: 'https://oauth.vk.ru/blank.html#access_token=vk1.a.test999&expires_in=0&user_id=42',
+      },
+    });
+    await waitFor(() => {
+      expect(formMethods?.getValues('settings.sidecar.authToken' as never)).toBe('vk1.a.test999');
+    });
+    expect(extractVkAuthToken('remixsid=abc123; path=/')).toBe('remixsid=abc123; path=/');
 
     await act(async () => {
+      formMethods?.setValue('settings.sidecar.authToken' as never, '' as never);
       formMethods?.setValue('settings.sidecar.provider' as never, 'wbstream' as never);
       formMethods?.setValue('settings.sidecar.transport' as never, 'datachannel' as never);
     });
     expect(view.getByLabelText('Auth / account token')).toBeTruthy();
+    expect(view.queryByRole('button', { name: 'Sign in to VK account' })).toBeNull();
     await waitFor(() => {
       expect(formMethods?.getValues('settings.sidecar.transport' as never)).toBe('vp8channel');
     });
@@ -125,5 +141,18 @@ describe('Ghostlane olcRTC schema and defaults', () => {
       await formMethods?.trigger('settings.sidecar.iceLocalIp' as never);
     });
     expect(view.getByText('Enter a valid unicast IPv4 address')).toBeTruthy();
+
+    await act(async () => {
+      formMethods?.setValue('settings.sidecar.provider' as never, 'dion' as never);
+      formMethods?.setValue('settings.sidecar.transport' as never, 'datachannel' as never);
+      formMethods?.setValue('settings.sidecar.roomId' as never, 'https://example.com/bad' as never);
+    });
+    await waitFor(() => {
+      expect(formMethods?.getValues('settings.sidecar.transport' as never)).toBe('vp8channel');
+    });
+    await act(async () => {
+      await formMethods?.trigger('settings.sidecar.roomId' as never);
+    });
+    expect(await view.findByText(/dion\.vc\/event\/<slug>/i)).toBeTruthy();
   });
 });

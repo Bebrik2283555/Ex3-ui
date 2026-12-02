@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -220,7 +221,11 @@ func normalizeOLCRTC(sidecar map[string]json.RawMessage, name string) error {
 
 	for _, field := range []string{"roomId", "authToken", "iceLocalIp", "dtlsProfile", "dns", "transport", "videoCodec"} {
 		if val, ok := rawString(sidecar, field); ok {
-			sidecar[field] = mustRaw(strings.TrimSpace(val))
+			cleaned := strings.TrimSpace(val)
+			if field == "authToken" && provider == "vkcalls" {
+				cleaned = normalizeVKAuthToken(cleaned)
+			}
+			sidecar[field] = mustRaw(cleaned)
 		}
 	}
 
@@ -242,6 +247,36 @@ func normalizeOLCRTC(sidecar map[string]json.RawMessage, name string) error {
 		}
 	}
 	return nil
+}
+
+// normalizeVKAuthToken extracts a VK access_token from pasted OAuth redirect
+// URLs (e.g. oauth.vk.ru/blank.html#access_token=...) while leaving raw
+// tokens, cookie headers, and join payloads unchanged.
+func normalizeVKAuthToken(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, "remixsid=") {
+		return trimmed
+	}
+	if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
+		if vals, err := url.ParseQuery(u.Fragment); err == nil {
+			if tok := strings.TrimSpace(vals.Get("access_token")); tok != "" {
+				return tok
+			}
+		}
+		if tok := strings.TrimSpace(u.Query().Get("access_token")); tok != "" {
+			return tok
+		}
+	}
+	for _, candidate := range []string{strings.TrimPrefix(trimmed, "#"), strings.TrimPrefix(trimmed, "?")} {
+		if strings.Contains(candidate, "access_token=") {
+			if vals, err := url.ParseQuery(candidate); err == nil {
+				if tok := strings.TrimSpace(vals.Get("access_token")); tok != "" {
+					return tok
+				}
+			}
+		}
+	}
+	return trimmed
 }
 
 // HasRouteXrayPort reports whether settings already specifies a positive sidecar routeXrayPort.
@@ -300,7 +335,7 @@ func ReallocateRouteXrayPort(ib *model.Inbound) error {
 
 func olcrtcDefaultTransport(provider string) string {
 	switch provider {
-	case "telemost", "wbstream", "vkcalls", "mtslink":
+	case "telemost", "wbstream", "vkcalls", "mtslink", "dion":
 		return "vp8channel"
 	default:
 		return "datachannel"
