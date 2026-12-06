@@ -433,6 +433,7 @@ export function createDefaultOlcrtcInboundSettings(): OlcrtcInboundSettings {
     clients: [],
     sidecar: {
       provider: 'jitsi',
+      vkAuth: '',
       authToken: '',
       roomId: '',
       cryptoKey: '',

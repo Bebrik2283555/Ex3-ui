@@ -55,6 +55,7 @@ type QWDTTConfig struct {
 // OLCRTCConfig is the olcRTC block of an inbound's settings JSON.
 type OLCRTCConfig struct {
 	Provider    string `json:"provider,omitempty"`
+	VKAuth      string `json:"vkAuth,omitempty"`
 	AuthToken   string `json:"authToken,omitempty"`
 	RoomID      string `json:"roomId,omitempty"`
 	CryptoKey   string `json:"cryptoKey,omitempty"`
@@ -479,6 +480,7 @@ func resolveOLCRTC(inst *Instance, dataDir string) error {
 	cfg := inst.OLCRTC
 	name := DisplayName(inst.Protocol)
 	cfg.Provider = strings.TrimSpace(cfg.Provider)
+	cfg.VKAuth = strings.ToLower(strings.TrimSpace(cfg.VKAuth))
 	cfg.AuthToken = strings.TrimSpace(cfg.AuthToken)
 	cfg.RoomID = strings.TrimSpace(cfg.RoomID)
 	cfg.CryptoKey = strings.TrimSpace(cfg.CryptoKey)

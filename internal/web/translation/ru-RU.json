@@ -935,6 +935,7 @@
         "invalidRoomMtslink": "Для MTS Link нужна ссылка на встречу вида https://my.mts-link.ru/j/<owner>/<event>",
         "invalidRoomJitsi": "Для Jitsi нужен формат host/room или https://host/room",
         "invalidRoomDion": "Для DION нужен slug, dion://<slug> или https://dion.vc/event/<slug>",
+        "invalidRoomKtalk": "Для Kontur Talk нужна ссылка вида https://<space>.ktalk.ru/<room>",
         "dtlsProfile": "Профиль DTLS",
         "dtlsProfileTip": "Отпечаток ClientHello для DTLS-рукопожатия.",
         "dtlsProfileDefault": "По умолчанию (стандартный)",
@@ -948,7 +949,11 @@
         "vkPasteToken": "Вставить из буфера",
         "vkTokenExtracted": "Токен VK извлечён в поле Auth Token.",
         "vkClipboardEmpty": "В буфере обмена не найден токен VK (access_token или remixsid).",
-        "vkClipboardDenied": "Браузер запретил чтение буфера — вставьте ссылку или токен в поле выше вручную."
+        "vkClipboardDenied": "Браузер запретил чтение буфера — вставьте ссылку или токен в поле выше вручную.",
+        "vkAuth": "Режим входа VK",
+        "vkAuthTeams": "VK Teams",
+        "vkAuthAccount": "Аккаунт VK",
+        "vkTeamsWarning": "Режим входа на сервере и в клиенте (Rawline) должен совпадать: оба должны использовать VK Teams (режим Аккаунт VK с VK Teams несовместим). Основная и резервная комнаты создаются и обновляются сервером автоматически."
       }
     },
     "clients": {

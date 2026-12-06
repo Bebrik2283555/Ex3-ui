@@ -935,6 +935,7 @@
         "invalidRoomMtslink": "MTS Link requires an event link like https://my.mts-link.ru/j/<owner>/<event>",
         "invalidRoomJitsi": "Jitsi requires host/room or https://host/room",
         "invalidRoomDion": "DION requires a slug, dion://<slug> or https://dion.vc/event/<slug>",
+        "invalidRoomKtalk": "Kontur Talk requires a link like https://<space>.ktalk.ru/<room>",
         "dtlsProfile": "DTLS profile",
         "dtlsProfileTip": "ClientHello fingerprint used during the DTLS handshake.",
         "dtlsProfileDefault": "Default (stock)",
@@ -948,7 +949,11 @@
         "vkPasteToken": "Paste from clipboard",
         "vkTokenExtracted": "VK token extracted into Auth Token.",
         "vkClipboardEmpty": "No VK token (access_token or remixsid) found in the clipboard.",
-        "vkClipboardDenied": "Clipboard access denied by browser — paste the URL or token manually."
+        "vkClipboardDenied": "Clipboard access denied by browser — paste the URL or token manually.",
+        "vkAuth": "VK Auth Mode",
+        "vkAuthTeams": "VK Teams",
+        "vkAuthAccount": "VK Account",
+        "vkTeamsWarning": "Server and client (Rawline) must use the same mode — both must use VK Teams (VK Account mode is incompatible with VK Teams). Primary and reserve rooms are created and rotated automatically by the server."
       }
     },
     "clients": {

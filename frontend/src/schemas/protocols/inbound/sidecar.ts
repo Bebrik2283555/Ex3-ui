@@ -69,8 +69,19 @@ export type QwdttInboundSettings = z.infer<typeof QwdttInboundSettingsSchema>;
 // are backend-managed and never edited.
 export const OlcrtcSettingsSchema = z.object({
   provider: z
-    .enum(['jitsi', 'telemost', 'wbstream', 'salutejazz', 'vkcalls', 'mtslink', 'dion', 'max'])
+    .enum([
+      'jitsi',
+      'telemost',
+      'wbstream',
+      'salutejazz',
+      'vkcalls',
+      'mtslink',
+      'dion',
+      'max',
+      'ktalk',
+    ])
     .default('jitsi'),
+  vkAuth: z.enum(['', 'teams', 'account']).default(''),
   authToken: z.string().default(''),
   roomId: z.string().default(''),
   cryptoKey: z.string().default(''),

@@ -59,6 +59,8 @@ func TestValidateOLCRTCGhostlaneMatrix(t *testing.T) {
 		{"dion vp8channel slug", "dion", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "abc-def_123" }},
 		{"dion vp8channel url", "dion", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "https://dion.vc/event/abc-def?showWeb=true" }},
 		{"dion vp8channel scheme", "dion", "vp8channel", func(c *OLCRTCConfig) { c.RoomID = "dion://abc-def" }},
+		{"ktalk datachannel", "ktalk", "datachannel", func(c *OLCRTCConfig) { c.RoomID = "https://acme.ktalk.ru/abcdefghijkl" }},
+		{"vkcalls teams empty room", "vkcalls", "vp8channel", func(c *OLCRTCConfig) { c.VKAuth = "teams"; c.RoomID = "" }},
 		{"max datachannel with token", "max", "datachannel", func(c *OLCRTCConfig) { c.AuthToken = "max-sess"; c.RoomID = "https://max.ru/joincall/abc" }},
 		{"ice local ipv4 + dtls chrome138", "vkcalls", "vp8channel", func(c *OLCRTCConfig) {
 			c.RoomID = "https://vk.ru/call/join/xyz"
@@ -101,6 +103,8 @@ func TestValidateOLCRTCGhostlaneMatrix(t *testing.T) {
 		{"mtslink videochannel", "mtslink", "videochannel", "not supported by provider mtslink", nil},
 		{"dion datachannel", "dion", "datachannel", "not supported by provider dion", nil},
 		{"dion invalid room url", "dion", "vp8channel", "dion.vc/event/<slug>", func(c *OLCRTCConfig) { c.RoomID = "https://example.com/event/abc" }},
+		{"ktalk vp8channel", "ktalk", "vp8channel", "not supported by provider ktalk", func(c *OLCRTCConfig) { c.RoomID = "https://acme.ktalk.ru/abcdefghijkl" }},
+		{"ktalk invalid domain", "ktalk", "datachannel", "ktalk.ru/<room>", func(c *OLCRTCConfig) { c.RoomID = "https://example.com/room123" }},
 		{"max without token", "max", "datachannel", "max requires auth token", nil},
 		{"max vp8channel with token", "max", "vp8channel", "not supported by provider max", func(c *OLCRTCConfig) { c.AuthToken = "tok" }},
 		{"bad video codec", "jitsi", "videochannel", "video codec", func(c *OLCRTCConfig) { c.VideoCodec = "h265" }},
@@ -471,5 +475,32 @@ func TestOLCRTCLinksAndHelpers(t *testing.T) {
 	vkInbound.Settings = normalized
 	if inst, err := InstanceFromInbound(vkInbound); err != nil || inst.OLCRTC.AuthToken != "vk1.a.test_tok" {
 		t.Fatalf("normalized vkcalls AuthToken = %q, err=%v; want vk1.a.test_tok", inst.OLCRTC.AuthToken, err)
+	}
+
+	teamsDataDir := t.TempDir()
+	teamsState := `{"primary_room":"42primaryToken0001","primary_exp":1800000000,"reserve_room":"42reserveToken0002","reserve_exp":1800010000}`
+	if err := os.WriteFile(filepath.Join(teamsDataDir, "teams_rooms.json"), []byte(teamsState), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	teamsCfg := &OLCRTCConfig{
+		Provider:  "vkcalls",
+		VKAuth:    "teams",
+		AuthToken: "ignored-token",
+		Transport: "vp8channel",
+		VP8Fps:    60,
+		VP8Batch:  64,
+		CryptoKey: testHexKey64,
+		DataDir:   teamsDataDir,
+	}
+	teamsYAML := olcrtcYAML(teamsCfg)
+	if !strings.Contains(teamsYAML, "vk_auth: \"teams\"") ||
+		!strings.Contains(teamsYAML, "state_file:") ||
+		strings.Contains(teamsYAML, "ignored-token") {
+		t.Fatalf("vk teams YAML unexpected:\n%s", teamsYAML)
+	}
+	teamsLinks := (Instance{Protocol: model.OLCRTC, Remark: "teams-node", OLCRTC: teamsCfg}).Links(model.Client{Email: "u@x", Enable: true})
+	wantTeams := "olcrtc://vkcalls?vp8channel<vp8-fps=60&vp8-batch=64&vk_auth=teams&reserve=42reserveToken0002&room_exp=1800000000&reserve_exp=1800010000>@42primaryToken0001#" + testHexKey64 + "$teams-node"
+	if !slices.Equal(teamsLinks, []string{wantTeams}) {
+		t.Fatalf("vk teams link = %v, want [%s]", teamsLinks, wantTeams)
 	}
 }

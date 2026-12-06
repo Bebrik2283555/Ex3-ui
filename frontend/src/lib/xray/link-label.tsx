@@ -59,6 +59,7 @@ const OLCRTC_PROVIDER_LABELS: Record<string, string> = {
   mtslink: 'MTSLink',
   dion: 'DION',
   wbstream: 'WBStream',
+  ktalk: 'Kontur Talk',
 };
 
 const OLCRTC_PROVIDER_COLORS: Record<string, string> = {
@@ -70,6 +71,7 @@ const OLCRTC_PROVIDER_COLORS: Record<string, string> = {
   MTSLink: 'volcano',
   DION: 'cyan',
   WBStream: 'magenta',
+  'Kontur Talk': 'orange',
 };
 
 const SECURITY_COLORS: Record<string, string> = {

@@ -150,12 +150,25 @@ func (i Instance) olcrtcLink(client model.Client) string {
 	if cfg == nil {
 		return ""
 	}
-	room := strings.TrimSpace(cfg.RoomID)
 	key := strings.TrimSpace(cfg.CryptoKey)
-	if room == "" || key == "" {
+	if key == "" {
 		return ""
 	}
-	link := fmt.Sprintf("olcrtc://%s?%s@%s#%s", cfg.Provider, olcrtcTransport(cfg), sanitizeOLCRTCRoom(room), key)
+	vkAuth := strings.ToLower(strings.TrimSpace(cfg.VKAuth))
+	vkTeams := cfg.Provider == "vkcalls" && vkAuth == "teams"
+	room := strings.TrimSpace(cfg.RoomID)
+	var rooms olcrtcTeamsRoomsState
+	if vkTeams {
+		if st, ok := readOLCRTCTeamsRooms(cfg.DataDir); ok {
+			rooms = st
+			if st.PrimaryRoom != "" {
+				room = st.PrimaryRoom
+			}
+		}
+	} else if room == "" {
+		return ""
+	}
+	link := fmt.Sprintf("olcrtc://%s?%s@%s#%s", cfg.Provider, olcrtcTransportWithMeta(cfg, rooms, vkAuth), sanitizeOLCRTCRoom(room), key)
 	if name := encodeOLCRTCName(i.shareName(client)); name != "" {
 		link += "$" + name
 	}
@@ -375,6 +388,30 @@ func firstHashToken(hashes string) string {
 		return ""
 	}
 	return strings.TrimSpace(fields[0])
+}
+
+func olcrtcTransportWithMeta(cfg *OLCRTCConfig, rooms olcrtcTeamsRoomsState, vkAuth string) string {
+	base := olcrtcTransport(cfg)
+	if cfg.Provider != "vkcalls" || vkAuth == "" {
+		return base
+	}
+	var extras []string
+	extras = append(extras, "vk_auth="+url.QueryEscape(vkAuth))
+	if vkAuth == "teams" {
+		if rooms.ReserveRoom != "" {
+			extras = append(extras, "reserve="+url.QueryEscape(rooms.ReserveRoom))
+		}
+		if rooms.PrimaryExp > 0 {
+			extras = append(extras, "room_exp="+strconv.FormatInt(rooms.PrimaryExp, 10))
+		}
+		if rooms.ReserveExp > 0 {
+			extras = append(extras, "reserve_exp="+strconv.FormatInt(rooms.ReserveExp, 10))
+		}
+	}
+	if strings.HasSuffix(base, ">") {
+		return strings.TrimSuffix(base, ">") + "&" + strings.Join(extras, "&") + ">"
+	}
+	return base + "<" + strings.Join(extras, "&") + ">"
 }
 
 func olcrtcTransport(cfg *OLCRTCConfig) string {

@@ -68,6 +68,7 @@ describe('Ghostlane olcRTC schema and defaults', () => {
       'mtslink',
       'dion',
       'max',
+      'ktalk',
     ] as const) {
       const parsed = OlcrtcSettingsSchema.parse({
         provider,
@@ -109,7 +110,15 @@ describe('Ghostlane olcRTC schema and defaults', () => {
 
     await waitFor(() => {
       expect(formMethods?.getValues('settings.sidecar.transport' as never)).toBe('vp8channel');
+      expect(formMethods?.getValues('settings.sidecar.vkAuth' as never)).toBe('teams');
     });
+    expect(view.queryByLabelText('Room / conference id')).toBeNull();
+    expect(view.getByText(/same mode.*VK Teams/i)).toBeTruthy();
+
+    await act(async () => {
+      formMethods?.setValue('settings.sidecar.vkAuth' as never, 'account' as never);
+    });
+    expect(view.getByLabelText('Room / conference id')).toBeTruthy();
     expect(view.getByText(/different VK accounts/i)).toBeTruthy();
     expect(view.getByRole('button', { name: 'Sign in to VK account' })).toBeTruthy();
     const tokenInput = view.getByLabelText('Auth / account token');

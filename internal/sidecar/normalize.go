@@ -219,13 +219,28 @@ func normalizeOLCRTC(sidecar map[string]json.RawMessage, name string) error {
 	setDefault(sidecar, "dns", "8.8.8.8:53")
 	setDefault(sidecar, "routeThroughXray", true)
 
-	for _, field := range []string{"roomId", "authToken", "iceLocalIp", "dtlsProfile", "dns", "transport", "videoCodec"} {
+	for _, field := range []string{"vkAuth", "roomId", "authToken", "iceLocalIp", "dtlsProfile", "dns", "transport", "videoCodec"} {
 		if val, ok := rawString(sidecar, field); ok {
 			cleaned := strings.TrimSpace(val)
+			if field == "vkAuth" {
+				cleaned = strings.ToLower(cleaned)
+			}
 			if field == "authToken" && provider == "vkcalls" {
 				cleaned = normalizeVKAuthToken(cleaned)
 			}
 			sidecar[field] = mustRaw(cleaned)
+		}
+	}
+	if provider == "vkcalls" {
+		vkAuth, _ := rawString(sidecar, "vkAuth")
+		if vkAuth == "" {
+			tok, _ := rawString(sidecar, "authToken")
+			room, _ := rawString(sidecar, "roomId")
+			if strings.TrimSpace(tok) != "" || strings.TrimSpace(room) != "" {
+				sidecar["vkAuth"] = mustRaw("account")
+			} else {
+				sidecar["vkAuth"] = mustRaw("teams")
+			}
 		}
 	}
 

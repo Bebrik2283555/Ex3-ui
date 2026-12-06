@@ -24,6 +24,7 @@ const TRANSPORTS_BY_PROVIDER: Record<string, readonly string[]> = {
   mtslink: ['vp8channel'],
   dion: ['vp8channel'],
   max: ['datachannel'],
+  ktalk: ['datachannel'],
 };
 const DEFAULT_TRANSPORTS = ['datachannel', 'vp8channel', 'seichannel', 'videochannel'] as const;
 const DEFAULT_PROVIDER = 'jitsi';
@@ -37,6 +38,7 @@ const ROOM_PLACEHOLDER_BY_PROVIDER: Record<string, string> = {
   mtslink: 'https://my.mts-link.ru/j/...',
   dion: 'https://dion.vc/event/...',
   max: 'https://max.ru/joincall/...',
+  ktalk: 'https://acme.ktalk.ru/abcdefghijkl',
   wbstream: 'room id',
 };
 
@@ -148,6 +150,31 @@ function invalidOlcrtcRoomKey(provider: string, raw: unknown): string | null {
         return 'pages.inbounds.sidecar.invalidRoomDion';
       }
       return 'pages.inbounds.sidecar.invalidRoomDion';
+    }
+    case 'ktalk': {
+      try {
+        const u = new URL(room);
+        const host = u.hostname.toLowerCase();
+        const parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/');
+        const space = host.endsWith('.ktalk.ru') ? host.slice(0, -'.ktalk.ru'.length) : '';
+        if (
+          u.protocol !== 'https:' ||
+          !host.endsWith('.ktalk.ru') ||
+          !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(space) ||
+          u.username !== '' ||
+          u.password !== '' ||
+          u.port !== '' ||
+          u.search !== '' ||
+          u.hash !== '' ||
+          parts.length !== 1 ||
+          !/^[A-Za-z0-9_-]{3,64}$/.test(parts[0] ?? '')
+        ) {
+          return 'pages.inbounds.sidecar.invalidRoomKtalk';
+        }
+      } catch {
+        return 'pages.inbounds.sidecar.invalidRoomKtalk';
+      }
+      return null;
     }
     default:
       return null;
@@ -440,7 +467,15 @@ function OlcrtcSettingsFields() {
   const { control, setValue } = useFormContext();
   const provider = (useWatch({ control, name: 'settings.sidecar.provider' }) ??
     DEFAULT_PROVIDER) as string;
+  const rawVkAuth = (useWatch({ control, name: 'settings.sidecar.vkAuth' }) ?? '') as string;
   const authToken = (useWatch({ control, name: 'settings.sidecar.authToken' }) ?? '') as string;
+  const vkAuth =
+    rawVkAuth === 'teams' || rawVkAuth === 'account'
+      ? rawVkAuth
+      : authToken.trim() !== ''
+        ? 'account'
+        : 'teams';
+  const isVkTeams = provider === 'vkcalls' && vkAuth === 'teams';
   const transport = (useWatch({ control, name: 'settings.sidecar.transport' }) ??
     DEFAULT_TRANSPORT) as string;
   const showAuthToken =
@@ -505,6 +540,14 @@ function OlcrtcSettingsFields() {
     }
   }, [provider, authToken, setValue]);
 
+  useEffect(() => {
+    if (provider !== 'vkcalls') return;
+    if (rawVkAuth === 'teams' || rawVkAuth === 'account') return;
+    setValue('settings.sidecar.vkAuth', authToken.trim() !== '' ? 'account' : 'teams', {
+      shouldDirty: false,
+    });
+  }, [provider, rawVkAuth, authToken, setValue]);
+
   return (
     <>
       <FormField
@@ -524,6 +567,7 @@ function OlcrtcSettingsFields() {
             { value: 'mtslink', label: 'MTS Link' },
             { value: 'dion', label: 'DION' },
             { value: 'max', label: 'MAX Calls' },
+            { value: 'ktalk', label: 'Kontur Talk' },
           ]}
         />
       </FormField>
@@ -544,18 +588,20 @@ function OlcrtcSettingsFields() {
         </FormField>
       )}
 
-      <FormField
-        name={['settings', 'sidecar', 'roomId']}
-        label={t('pages.inbounds.sidecar.roomId')}
-        rules={{
-          validate: (value) => {
-            const issueKey = invalidOlcrtcRoomKey(provider, value);
-            return issueKey === null || t(issueKey);
-          },
-        }}
-      >
-        <Input placeholder={roomPlaceholder} />
-      </FormField>
+      {!isVkTeams && (
+        <FormField
+          name={['settings', 'sidecar', 'roomId']}
+          label={t('pages.inbounds.sidecar.roomId')}
+          rules={{
+            validate: (value) => {
+              const issueKey = invalidOlcrtcRoomKey(provider, value);
+              return issueKey === null || t(issueKey);
+            },
+          }}
+        >
+          <Input placeholder={roomPlaceholder} />
+        </FormField>
+      )}
 
       <Form.Item
         htmlFor={`${uid}-cryptoKey`}
@@ -701,65 +747,88 @@ function OlcrtcSettingsFields() {
 
       {provider === 'vkcalls' && (
         <>
-          <Alert
-            style={{ marginBottom: 16 }}
-            type="warning"
-            showIcon
-            title={t('pages.inbounds.sidecar.vkAccountWarning')}
-          />
-
           <FormField
-            name={['settings', 'sidecar', 'authToken']}
-            label={t('pages.inbounds.sidecar.authToken')}
-            tooltip={t('pages.inbounds.sidecar.vkAuthTokenTip')}
-            extra={t('pages.inbounds.sidecar.vkAuthTokenExtra')}
+            name={['settings', 'sidecar', 'vkAuth']}
+            label={t('pages.inbounds.sidecar.vkAuth')}
           >
-            <Input.Password placeholder="vk1.a... / https://oauth.vk.ru/blank.html#access_token=... / remixsid=..." />
+            <Select
+              options={[
+                { value: 'teams', label: t('pages.inbounds.sidecar.vkAuthTeams') },
+                { value: 'account', label: t('pages.inbounds.sidecar.vkAuthAccount') },
+              ]}
+            />
           </FormField>
 
-          <Form.Item label=" ">
-            <Space wrap size="small">
-              <Button
-                icon={<LoginOutlined aria-hidden />}
-                onClick={() => {
-                  setVkFeedback(null);
-                  setAwaitingVkOAuth(true);
-                  window.open(VK_OAUTH_AUTHORIZE_URL, '_blank', 'noopener,noreferrer');
-                }}
-              >
-                {t('pages.inbounds.sidecar.vkSignIn')}
-              </Button>
-              <Button
-                icon={<SnippetsOutlined aria-hidden />}
-                onClick={async () => {
-                  try {
-                    const text = await navigator.clipboard.readText();
-                    if (!applyVkToken(text)) {
-                      setVkFeedback({
-                        type: 'warning',
-                        text: t('pages.inbounds.sidecar.vkClipboardEmpty'),
-                      });
-                    }
-                  } catch {
-                    setVkFeedback({
-                      type: 'warning',
-                      text: t('pages.inbounds.sidecar.vkClipboardDenied'),
-                    });
-                  }
-                }}
-              >
-                {t('pages.inbounds.sidecar.vkPasteToken')}
-              </Button>
-            </Space>
-            {vkFeedback && (
+          {isVkTeams ? (
+            <Alert
+              style={{ marginBottom: 16 }}
+              type="warning"
+              showIcon
+              title={t('pages.inbounds.sidecar.vkTeamsWarning')}
+            />
+          ) : (
+            <>
               <Alert
-                style={{ marginTop: 8 }}
-                type={vkFeedback.type}
+                style={{ marginBottom: 16 }}
+                type="warning"
                 showIcon
-                title={vkFeedback.text}
+                title={t('pages.inbounds.sidecar.vkAccountWarning')}
               />
-            )}
-          </Form.Item>
+
+              <FormField
+                name={['settings', 'sidecar', 'authToken']}
+                label={t('pages.inbounds.sidecar.authToken')}
+                tooltip={t('pages.inbounds.sidecar.vkAuthTokenTip')}
+                extra={t('pages.inbounds.sidecar.vkAuthTokenExtra')}
+              >
+                <Input.Password placeholder="vk1.a... / https://oauth.vk.ru/blank.html#access_token=... / remixsid=..." />
+              </FormField>
+
+              <Form.Item label=" ">
+                <Space wrap size="small">
+                  <Button
+                    icon={<LoginOutlined aria-hidden />}
+                    onClick={() => {
+                      setVkFeedback(null);
+                      setAwaitingVkOAuth(true);
+                      window.open(VK_OAUTH_AUTHORIZE_URL, '_blank', 'noopener,noreferrer');
+                    }}
+                  >
+                    {t('pages.inbounds.sidecar.vkSignIn')}
+                  </Button>
+                  <Button
+                    icon={<SnippetsOutlined aria-hidden />}
+                    onClick={async () => {
+                      try {
+                        const text = await navigator.clipboard.readText();
+                        if (!applyVkToken(text)) {
+                          setVkFeedback({
+                            type: 'warning',
+                            text: t('pages.inbounds.sidecar.vkClipboardEmpty'),
+                          });
+                        }
+                      } catch {
+                        setVkFeedback({
+                          type: 'warning',
+                          text: t('pages.inbounds.sidecar.vkClipboardDenied'),
+                        });
+                      }
+                    }}
+                  >
+                    {t('pages.inbounds.sidecar.vkPasteToken')}
+                  </Button>
+                </Space>
+                {vkFeedback && (
+                  <Alert
+                    style={{ marginTop: 8 }}
+                    type={vkFeedback.type}
+                    showIcon
+                    title={vkFeedback.text}
+                  />
+                )}
+              </Form.Item>
+            </>
+          )}
         </>
       )}
 

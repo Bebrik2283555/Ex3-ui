@@ -164,7 +164,8 @@ func RegisterCronUpdateHook(hook func(intervalHours int, enabled bool)) {
 
 var dohClient = &http.Client{
 	Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy:             http.ProxyFromEnvironment,
+		ForceAttemptHTTP2: true,
 		DialContext: (&net.Dialer{
 			Timeout:   2 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -396,7 +397,7 @@ func Resolve(ctx context.Context) error {
 	}
 
 	results := make([]queryResult, len(domainList))
-	sem := make(chan struct{}, 6) // parallel concurrency
+	sem := make(chan struct{}, 3) // bound concurrency to avoid burst-throttling SNI proxies
 	var wg sync.WaitGroup
 
 	for i, d := range domainList {

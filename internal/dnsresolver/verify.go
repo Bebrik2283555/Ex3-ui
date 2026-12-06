@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	dnsQueryTimeout  = 3500 * time.Millisecond
-	probeDialTimeout = 3 * time.Second
+	dnsQueryTimeout  = 4 * time.Second
+	probeDialTimeout = 4 * time.Second
 	probeIOTimeout   = 4 * time.Second
 	maxCandidates    = 4
 	traceBodyLimit   = 4096

@@ -321,6 +321,31 @@ func seedOLCRTCDataDir(dir string) error {
 	return nil
 }
 
+type olcrtcTeamsRoomsState struct {
+	PrimaryRoom string `json:"primary_room"`
+	PrimaryExp  int64  `json:"primary_exp"`
+	ReserveRoom string `json:"reserve_room"`
+	ReserveExp  int64  `json:"reserve_exp"`
+}
+
+func readOLCRTCTeamsRooms(dataDir string) (olcrtcTeamsRoomsState, bool) {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		return olcrtcTeamsRoomsState{}, false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "teams_rooms.json"))
+	if err != nil {
+		return olcrtcTeamsRoomsState{}, false
+	}
+	var st olcrtcTeamsRoomsState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return olcrtcTeamsRoomsState{}, false
+	}
+	st.PrimaryRoom = strings.TrimSpace(st.PrimaryRoom)
+	st.ReserveRoom = strings.TrimSpace(st.ReserveRoom)
+	return st, true
+}
+
 // olcrtcYAML renders the child's server configuration.
 func olcrtcYAML(cfg *OLCRTCConfig) string {
 	var b strings.Builder
@@ -329,14 +354,25 @@ func olcrtcYAML(cfg *OLCRTCConfig) string {
 		b.WriteByte('\n')
 	}
 
+	vkAuth := strings.ToLower(strings.TrimSpace(cfg.VKAuth))
+	isVkTeams := cfg.Provider == "vkcalls" && vkAuth == "teams"
+
 	line("mode: srv")
 	line("auth:")
 	line("  provider: %s", yamlQuoted(cfg.Provider))
-	if token := strings.TrimSpace(cfg.AuthToken); token != "" {
+	if cfg.Provider == "vkcalls" && vkAuth != "" {
+		line("  vk_auth: %s", yamlQuoted(vkAuth))
+	}
+	if token := strings.TrimSpace(cfg.AuthToken); token != "" && !isVkTeams {
 		line("  token: %s", yamlQuoted(token))
 	}
 	line("room:")
-	line("  id: %s", yamlQuoted(cfg.RoomID))
+	if roomID := strings.TrimSpace(cfg.RoomID); roomID != "" || !isVkTeams {
+		line("  id: %s", yamlQuoted(cfg.RoomID))
+	}
+	if isVkTeams && strings.TrimSpace(cfg.DataDir) != "" {
+		line("  state_file: %s", yamlQuoted(filepath.Join(cfg.DataDir, "teams_rooms.json")))
+	}
 	if cfg.CryptoKey != "" {
 		line("crypto:")
 		line("  key: %s", yamlQuoted(cfg.CryptoKey))

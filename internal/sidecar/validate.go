@@ -68,20 +68,31 @@ func validateQWDTT(inst Instance, name string) error {
 	return nil
 }
 
-var saluteJazzRoomRE = regexp.MustCompile(`^[a-z0-9]{4,16}:[a-z0-9]{4,16}$`)
+var (
+	saluteJazzRoomRE = regexp.MustCompile(`^[a-z0-9]{4,16}:[a-z0-9]{4,16}$`)
+	ktalkSpaceRE     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	ktalkRoomRE      = regexp.MustCompile(`^[A-Za-z0-9_-]{3,64}$`)
+)
 
 func validateOLCRTC(inst Instance, name string) error {
 	cfg := inst.OLCRTC
 	if cfg == nil {
 		return fmt.Errorf("%s: settings are missing", name)
 	}
-	if strings.TrimSpace(cfg.RoomID) == "" {
+	vkAuth := strings.ToLower(strings.TrimSpace(cfg.VKAuth))
+	switch vkAuth {
+	case "", "teams", "account", "anonymous":
+	default:
+		return fmt.Errorf("%s: vk auth must be one of teams, account, anonymous", name)
+	}
+	isVkTeams := cfg.Provider == "vkcalls" && vkAuth == "teams"
+	if !isVkTeams && strings.TrimSpace(cfg.RoomID) == "" {
 		return fmt.Errorf("%s: room id is required", name)
 	}
 	switch cfg.Provider {
-	case "jitsi", "telemost", "wbstream", "salutejazz", "vkcalls", "mtslink", "dion", "max":
+	case "jitsi", "telemost", "wbstream", "salutejazz", "vkcalls", "mtslink", "dion", "max", "ktalk":
 	default:
-		return fmt.Errorf("%s: provider must be one of jitsi, telemost, wbstream, salutejazz, vkcalls, mtslink, dion, max", name)
+		return fmt.Errorf("%s: provider must be one of jitsi, telemost, wbstream, salutejazz, vkcalls, mtslink, dion, max, ktalk", name)
 	}
 	if cfg.Provider == "max" && strings.TrimSpace(cfg.AuthToken) == "" {
 		return fmt.Errorf("%s: max requires auth token", name)
@@ -94,7 +105,11 @@ func validateOLCRTC(inst Instance, name string) error {
 	if err := validateOLCRTCTransport(cfg, name); err != nil {
 		return err
 	}
-	if err := validateOLCRTCRoomID(cfg.Provider, cfg.RoomID, name); err != nil {
+	if isVkTeams {
+		if err := validateOLCRTCVKTeamsRoom(cfg.RoomID, name); err != nil {
+			return err
+		}
+	} else if err := validateOLCRTCRoomID(cfg.Provider, cfg.RoomID, name); err != nil {
 		return err
 	}
 	if cfg.Transport == "videochannel" {
@@ -193,8 +208,36 @@ func validateOLCRTCRoomID(provider, raw, name string) error {
 		if !isValidDionRoom(room) {
 			return fmt.Errorf("%s: dion room id must be a slug, dion://<slug> or https://dion.vc/event/<slug>", name)
 		}
+	case "ktalk":
+		if !isValidKtalkRoom(room) {
+			return fmt.Errorf("%s: ktalk room id must be https://<space>.ktalk.ru/<room>", name)
+		}
 	}
 	return nil
+}
+
+func validateOLCRTCVKTeamsRoom(raw, name string) error {
+	room := strings.TrimSpace(raw)
+	if room == "" {
+		return nil
+	}
+	if strings.ContainsAny(room, " \t\r\n") {
+		return fmt.Errorf("%s: vk teams room id must not contain whitespace or newlines", name)
+	}
+	return nil
+}
+
+func isValidKtalkRoom(room string) bool {
+	u, err := url.Parse(room)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	space, ok := strings.CutSuffix(host, ".ktalk.ru")
+	if !ok || !ktalkSpaceRE.MatchString(space) {
+		return false
+	}
+	return ktalkRoomRE.MatchString(strings.Trim(u.Path, "/"))
 }
 
 func isValidDionSlug(s string) bool {
@@ -240,7 +283,7 @@ func validateOLCRTCTransport(cfg *OLCRTCConfig, name string) error {
 	switch cfg.Transport {
 	case "datachannel":
 		switch cfg.Provider {
-		case "jitsi", "salutejazz", "max":
+		case "jitsi", "salutejazz", "max", "ktalk":
 		case "wbstream":
 			if strings.TrimSpace(cfg.AuthToken) == "" {
 				return fmt.Errorf("%s: wbstream datachannel requires auth token", name)
