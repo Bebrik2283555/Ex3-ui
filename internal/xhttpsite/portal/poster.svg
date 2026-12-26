@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600">
+  <defs>
+    <linearGradient id="sky" x2="1" y2="1">
+      <stop stop-color="{{.Dark}}"/>
+      <stop offset="1" stop-color="{{.Light}}"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="{{.Accent}}"/>
+      <stop offset="1" stop-color="{{.Accent}}" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grain" width="5" height="5" patternUnits="userSpaceOnUse">
+      <path d="M0 2h1m3 2h1" stroke="#fff" opacity=".16"/>
+    </pattern>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h960v600H0z"/>
+  <circle fill="url(#glow)" opacity=".3" cx="{{.Center}}" cy="{{.Horizon}}" r="245"/>
+  {{if or (eq .Theme "nature") (eq .Theme "travel")}}
+  <circle cx="{{.Center}}" cy="175" r="{{.Radius}}" fill="{{.Accent}}" opacity=".82"/>
+  <path d="M0 404 177 245l120 71 160-115 105 155L735 219l225 124v257H0z" fill="{{.Dark}}" opacity=".54"/>
+  <path d="m0 452 138-92 113 28 139-103 103 94 101-45 102 74 153-122 111 45v269H0z" fill="{{.Dark}}"/>
+  <path d="M0 519c260-67 335-90 545-74 155 11 263 71 415 22v133H0z" fill="{{.Light}}" opacity=".67"/>
+  <path d="M0 547c229-87 389-101 581-73 167 24 244 15 379-8" stroke="{{.Accent}}" stroke-width="3" fill="none" opacity=".55"/>
+  {{else if eq .Theme "music"}}
+  <circle cx="{{.Center}}" cy="300" r="204" fill="{{.Dark}}" stroke="{{.Accent}}" stroke-width="2"/>
+  <g fill="none" stroke="{{.Light}}" opacity=".75">
+    <circle cx="{{.Center}}" cy="300" r="188"/><circle cx="{{.Center}}" cy="300" r="174"/><circle cx="{{.Center}}" cy="300" r="159"/><circle cx="{{.Center}}" cy="300" r="140"/><circle cx="{{.Center}}" cy="300" r="120"/>
+  </g>
+  <circle cx="{{.Center}}" cy="300" r="{{.Radius}}" fill="{{.Accent}}"/>
+  <circle cx="{{.Center}}" cy="300" r="7" fill="{{.Dark}}"/>
+  <path d="M0 351h120l14-28 16 64 20-86 20 50h160m325 0h110l17-24 15 52 16-70 22 42h105" stroke="#fff" opacity=".52" stroke-width="3" fill="none"/>
+  {{else if eq .Theme "tech"}}
+  <g fill="none" stroke="{{.Accent}}" stroke-width="3" opacity=".61">
+    <path d="M48 465h180l86-113h390l80-134h142M75 252h130l100-122h348l110 117h160M60 489h218l78-92h440l96-86h68M0 150h183l64 60h559l154-107"/>
+    <circle cx="170" cy="252" r="13"/><circle cx="784" cy="218" r="13"/><circle cx="314" cy="352" r="13"/><circle cx="790" cy="396" r="13"/>
+  </g>
+  <circle cx="{{.Center}}" cy="{{.Horizon}}" r="140" fill="{{.Dark}}" stroke="{{.Accent}}" stroke-width="3"/>
+  <circle cx="{{.Center}}" cy="{{.Horizon}}" r="{{.Radius}}" fill="{{.Light}}"/>
+  <path d="M465 85h30v430h-30zM352 270h256v60H352z" fill="{{.Accent}}" opacity=".37"/>
+  {{else if eq .Theme "sport"}}
+  <g transform="rotate(-20 480 300)" fill="none" stroke="{{.Accent}}" stroke-width="3">
+    <rect x="90" y="100" width="780" height="400" rx="200" fill="{{.Dark}}" opacity=".62"/>
+    <rect x="110" y="120" width="740" height="360" rx="180"/><rect x="130" y="140" width="700" height="320" rx="160"/><rect x="150" y="160" width="660" height="280" rx="140"/><rect x="170" y="180" width="620" height="240" rx="120"/>
+    <path d="M390 100v80m105-80v80m115-80v80M405 420v80m125-80v80m93-80v80" opacity=".68"/>
+  </g>
+  <circle cx="{{.Center}}" cy="{{.Horizon}}" r="{{.Radius}}" fill="{{.Accent}}" opacity=".66"/>
+  {{else}}
+  <path d="M120 525V230a140 140 0 0 1 280 0v295M405 525V198a155 155 0 0 1 310 0v327M690 525V274a95 95 0 0 1 190 0v251" fill="{{.Dark}}" opacity=".62"/>
+  <circle cx="{{.Center}}" cy="{{.Horizon}}" r="{{.Radius}}" fill="{{.Accent}}"/>
+  {{if eq .Theme "cinema"}}
+  <path d="m460 272 88 48-88 48zM0 483h960v76H0z" fill="{{.Dark}}" opacity=".7"/>
+  <path d="M0 510h960m-960 24h960" stroke="#fff" stroke-width="6" stroke-dasharray="15 22" opacity=".29"/>
+  {{else}}
+  <path d="M197 427h562m-476 29h400m-302 28h203" fill="none" stroke="{{.Accent}}" stroke-width="4" opacity=".56"/>
+  {{end}}
+  {{end}}
+  <path d="M0 0h960v600H0z" fill="url(#grain)" opacity=".55"/>
+</svg>

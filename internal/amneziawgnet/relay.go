@@ -126,10 +126,11 @@ type (
 )
 
 // copyPooled copies src into dst with a pooled buffer.
-func copyPooled(dst io.Writer, src io.Reader) {
+func copyPooled(dst io.Writer, src io.Reader) error {
 	buf := relayBuffers.Get().(*[]byte)
 	defer relayBuffers.Put(buf)
-	_, _ = io.CopyBuffer(relayWriter{dst}, relayReader{src}, *buf)
+	_, err := io.CopyBuffer(relayWriter{dst}, relayReader{src}, *buf)
+	return err
 }
 
 // halfCloseIdle bounds how long the surviving direction of a half-closed pair
@@ -159,8 +160,8 @@ func (r *guardedReader) arm() {
 	_ = r.conn.SetReadDeadline(time.Now().Add(halfCloseIdle))
 }
 
-// pipeBothWays copies a and b into each other until BOTH directions end,
-// half-closing each far side in turn so a half-closed peer still gets its reply.
+// pipeBothWays preserves clean half-close replies and closes both endpoints
+// immediately on a hard copy error to unblock outstanding reads and writes.
 func pipeBothWays(a, b net.Conn) {
 	ga, gb := &guardedReader{conn: a}, &guardedReader{conn: b}
 	var wg sync.WaitGroup
@@ -169,9 +170,17 @@ func pipeBothWays(a, b net.Conn) {
 	// copy just signalled EOF to.
 	pipe := func(dst, src *guardedReader) {
 		defer wg.Done()
-		copyPooled(dst.conn, src)
+		if err := copyPooled(dst.conn, src); err != nil {
+			_ = a.Close()
+			_ = b.Close()
+			return
+		}
 		if cw, ok := dst.conn.(closeWriter); ok {
-			_ = cw.CloseWrite()
+			if err := cw.CloseWrite(); err != nil {
+				_ = a.Close()
+				_ = b.Close()
+				return
+			}
 		} else {
 			_ = dst.conn.Close()
 		}
@@ -433,6 +442,7 @@ type UDPRelay struct {
 	// Keyed by the comparable netip.AddrPort, like udpForwardListener's own
 	// session map: src.String() would allocate on every relayed datagram.
 	mu       sync.Mutex
+	closed   bool
 	sessions map[netip.AddrPort]*socks5UDPSession
 	slots    *peerSlots
 }
@@ -458,6 +468,10 @@ const udpRelayMaxSessions = 1024
 // datagrams of a new flow are dropped instead of stalling every other flow.
 func (u *UDPRelay) Handle(src, dst netip.AddrPort, email string, payload []byte) {
 	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		return
+	}
 	sess, ok := u.sessions[src]
 	u.mu.Unlock()
 
@@ -486,7 +500,7 @@ func (u *UDPRelay) associate(src netip.AddrPort, email string) {
 	u.mu.Lock()
 	// Another datagram may have published this src meanwhile, and the cap may
 	// have been reached while we were dialing.
-	if _, dup := u.sessions[src]; dup || len(u.sessions) >= udpRelayMaxSessions {
+	if _, dup := u.sessions[src]; u.closed || dup || len(u.sessions) >= udpRelayMaxSessions {
 		u.mu.Unlock()
 		fresh.Close()
 		u.slots.release(email)
@@ -545,6 +559,7 @@ func (u *UDPRelay) CloseSessions(match func(netip.Addr) bool) {
 func (u *UDPRelay) Close() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.closed = true
 	for k, s := range u.sessions {
 		s.Close()
 		delete(u.sessions, k)

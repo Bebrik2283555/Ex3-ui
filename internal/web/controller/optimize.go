@@ -23,11 +23,22 @@ func (a *OptimizeController) initRouter(g *gin.RouterGroup) {
 	g.GET("/status", a.getStatus)
 	g.POST("/apply", a.apply)
 	g.POST("/revert", a.revert)
+	g.POST("/dns-benchmark", a.benchmarkDNS)
 }
 
 // getStatus reports which optimizations are already applied.
 func (a *OptimizeController) getStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	jsonObj(c, optimize.GetStatus(), nil)
+}
+
+func (a *OptimizeController) benchmarkDNS(c *gin.Context) {
+	result, err := optimize.BenchmarkDNS(c.Request.Context())
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.optimize.benchmarkDnsFailed"), err)
+		return
+	}
+	jsonObj(c, result, nil)
 }
 
 func (a *OptimizeController) apply(c *gin.Context) {

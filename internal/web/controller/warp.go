@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/warp"
@@ -19,6 +21,14 @@ import (
 type WarpController struct {
 	settingService service.SettingService
 	xrayService    service.XrayService
+	lifecycleMu    sync.Mutex
+}
+
+const warpYouTubeRuleTag = "warp-usque-youtube"
+
+type warpSettingsForm struct {
+	warp.Settings
+	RouteYouTube bool `json:"routeYouTube"`
 }
 
 // NewWarpController wires the warp routes into /panel/api.
@@ -50,7 +60,11 @@ func (a *WarpController) initRouter(g *gin.RouterGroup) {
 func (a *WarpController) getStatus(c *gin.Context) {
 	st := warp.GetStatus()
 	if st.Installed && !st.Installing {
-		_ = a.ensureXrayOutbound()
+		a.lifecycleMu.Lock()
+		if warp.IsInstalled() && !warp.IsInstalling() {
+			_ = a.ensureXrayOutbound()
+		}
+		a.lifecycleMu.Unlock()
 	}
 	jsonObj(c, st, nil)
 }
@@ -59,8 +73,8 @@ func (a *WarpController) getSettings(c *gin.Context) {
 	jsonObj(c, warp.GetSettings(), nil)
 }
 
-func (a *WarpController) bindSettings(c *gin.Context) (warp.Settings, error) {
-	var st warp.Settings
+func (a *WarpController) bindSettings(c *gin.Context) (warpSettingsForm, error) {
+	var st warpSettingsForm
 	data, err := c.GetRawData()
 	if err != nil || len(data) == 0 {
 		return st, err
@@ -82,6 +96,7 @@ func (a *WarpController) bindSettings(c *gin.Context) (warp.Settings, error) {
 		if ar := vals.Get("autoRotate"); ar != "" {
 			st.AutoRotate = ar == "true" || ar == "1"
 		}
+		st.RouteYouTube = vals.Get("routeYouTube") == "true" || vals.Get("routeYouTube") == "1"
 		for _, d := range vals["domains"] {
 			d = strings.TrimSpace(d)
 			if d != "" {
@@ -99,7 +114,10 @@ func (a *WarpController) saveSettings(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.warp.settingsFailed"), err)
 		return
 	}
-	if err := warp.SaveSettings(st); err != nil {
+	a.lifecycleMu.Lock()
+	defer a.lifecycleMu.Unlock()
+
+	if err := warp.SaveSettings(st.Settings); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.warp.settingsFailed"), err)
 		return
 	}
@@ -110,12 +128,14 @@ func (a *WarpController) saveSettings(c *gin.Context) {
 }
 
 func (a *WarpController) install(c *gin.Context) {
+	a.lifecycleMu.Lock()
+	defer a.lifecycleMu.Unlock()
+
 	var pSt *warp.Settings
+	var routeYouTube bool
 	if st, err := a.bindSettings(c); err == nil {
-		pSt = &st
-	}
-	if err := a.ensureXrayRouting(); err != nil {
-		logger.Warning("ensure warp routing in xray failed:", err)
+		pSt = &st.Settings
+		routeYouTube = st.RouteYouTube
 	}
 	if err := warp.Install(pSt); err != nil {
 		if errors.Is(err, warp.ErrAlreadyRunning) {
@@ -125,10 +145,16 @@ func (a *WarpController) install(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.warp.installFailed"), err)
 		return
 	}
+	if err := a.ensureXrayRouting(routeYouTube); err != nil {
+		logger.Warning("ensure warp routing in xray failed:", err)
+	}
 	jsonMsg(c, I18nWeb(c, "pages.warp.installStarted"), nil)
 }
 
 func (a *WarpController) uninstall(c *gin.Context) {
+	a.lifecycleMu.Lock()
+	defer a.lifecycleMu.Unlock()
+
 	if err := warp.Uninstall(); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.warp.uninstallFailed"), err)
 		return
@@ -270,7 +296,7 @@ func (a *WarpController) ensureXrayOutbound() error {
 	return nil
 }
 
-func (a *WarpController) ensureXrayRouting() error {
+func (a *WarpController) ensureXrayRouting(routeYouTube bool) error {
 	templateStr, err := a.settingService.GetXrayConfigTemplate()
 	if err != nil {
 		return err
@@ -343,7 +369,7 @@ func (a *WarpController) ensureXrayRouting() error {
 	for _, r := range rules {
 		if rm, ok := r.(map[string]any); ok {
 			curTag, _ := rm["outboundTag"].(string)
-			if curTag == "warp-usque" || curTag == "warp-double" {
+			if (curTag == "warp-usque" || curTag == "warp-double") && !isWarpYouTubeRule(r) {
 				hasRule = true
 				if curTag != "warp-usque" {
 					rm["outboundTag"] = "warp-usque"
@@ -364,9 +390,32 @@ func (a *WarpController) ensureXrayRouting() error {
 			"outboundTag": "warp-usque",
 			"domain":      cleanDomains,
 		}
-		routing["rules"] = append([]any{warpRule}, rules...)
+		rules = append([]any{warpRule}, rules...)
 		modified = true
 	}
+
+	youtubeIndex := slices.IndexFunc(rules, isWarpYouTubeRule)
+	if routeYouTube && youtubeIndex == -1 {
+		youtubeRule := map[string]any{
+			"type":        "field",
+			"ruleTag":     warpYouTubeRuleTag,
+			"outboundTag": "warp-usque",
+			"domain":      []string{"geosite:youtube"},
+		}
+		rules = append([]any{youtubeRule}, rules...)
+		modified = true
+	} else if routeYouTube {
+		// On reinstall replace only the old managed domain list.
+		rule := rules[youtubeIndex].(map[string]any)
+		if domains, _ := rule["domain"].([]any); len(domains) != 1 || domains[0] != "geosite:youtube" {
+			rule["domain"] = []string{"geosite:youtube"}
+			modified = true
+		}
+	} else if youtubeIndex != -1 {
+		rules = slices.DeleteFunc(rules, isWarpYouTubeRule)
+		modified = true
+	}
+	routing["rules"] = rules
 
 	if modified {
 		updatedBytes, err := json.MarshalIndent(template, "", "  ")
@@ -380,6 +429,11 @@ func (a *WarpController) ensureXrayRouting() error {
 		_ = a.xrayService.RestartXray(false)
 	}
 	return nil
+}
+
+func isWarpYouTubeRule(rule any) bool {
+	fields, ok := rule.(map[string]any)
+	return ok && fields["ruleTag"] == warpYouTubeRuleTag && fields["outboundTag"] == "warp-usque"
 }
 
 func (a *WarpController) removeXrayRouting() {

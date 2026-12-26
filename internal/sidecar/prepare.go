@@ -321,29 +321,38 @@ func seedOLCRTCDataDir(dir string) error {
 	return nil
 }
 
-type olcrtcTeamsRoomsState struct {
-	PrimaryRoom string `json:"primary_room"`
-	PrimaryExp  int64  `json:"primary_exp"`
-	ReserveRoom string `json:"reserve_room"`
-	ReserveExp  int64  `json:"reserve_exp"`
+func (cfg *OLCRTCConfig) runtimeProvider() string {
+	if cfg.Provider == "vkcalls" && strings.EqualFold(strings.TrimSpace(cfg.VKAuth), "teams") {
+		return "vkteams"
+	}
+	return cfg.Provider
 }
 
-func readOLCRTCTeamsRooms(dataDir string) (olcrtcTeamsRoomsState, bool) {
-	dir := strings.TrimSpace(dataDir)
-	if dir == "" {
-		return olcrtcTeamsRoomsState{}, false
+func (cfg *OLCRTCConfig) teamsInvite() string {
+	if room := strings.TrimSpace(cfg.RoomID); room != "" {
+		return teamsInviteURL(room)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "teams_rooms.json"))
-	if err != nil {
-		return olcrtcTeamsRoomsState{}, false
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		return ""
 	}
-	var st olcrtcTeamsRoomsState
-	if err := json.Unmarshal(data, &st); err != nil {
-		return olcrtcTeamsRoomsState{}, false
+	data, err := os.ReadFile(filepath.Join(cfg.DataDir, "teams_rooms.json"))
+	var state struct {
+		PrimaryRoom    string `json:"primary_room"`
+		PrimaryPending bool   `json:"primary_pending"`
+		ReserveRoom    string `json:"reserve_room"`
+		ReservePending bool   `json:"reserve_pending"`
 	}
-	st.PrimaryRoom = strings.TrimSpace(st.PrimaryRoom)
-	st.ReserveRoom = strings.TrimSpace(st.ReserveRoom)
-	return st, true
+	if err != nil || json.Unmarshal(data, &state) != nil {
+		return ""
+	}
+	// Mirror olcRTC singleRoom before its first start. TURN expiry does not expire the invite.
+	if !state.PrimaryPending && state.PrimaryRoom != "" {
+		return teamsInviteURL(state.PrimaryRoom)
+	}
+	if !state.ReservePending {
+		return teamsInviteURL(state.ReserveRoom)
+	}
+	return ""
 }
 
 // olcrtcYAML renders the child's server configuration.
@@ -355,12 +364,13 @@ func olcrtcYAML(cfg *OLCRTCConfig) string {
 	}
 
 	vkAuth := strings.ToLower(strings.TrimSpace(cfg.VKAuth))
-	isVkTeams := cfg.Provider == "vkcalls" && vkAuth == "teams"
+	provider := cfg.runtimeProvider()
+	isVkTeams := provider == "vkteams"
 
 	line("mode: srv")
 	line("auth:")
-	line("  provider: %s", yamlQuoted(cfg.Provider))
-	if cfg.Provider == "vkcalls" && vkAuth != "" {
+	line("  provider: %s", yamlQuoted(provider))
+	if provider == "vkcalls" && vkAuth != "" {
 		line("  vk_auth: %s", yamlQuoted(vkAuth))
 	}
 	if token := strings.TrimSpace(cfg.AuthToken); token != "" && !isVkTeams {

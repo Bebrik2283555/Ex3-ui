@@ -483,6 +483,12 @@ func resolveOLCRTC(inst *Instance, dataDir string) error {
 	cfg.VKAuth = strings.ToLower(strings.TrimSpace(cfg.VKAuth))
 	cfg.AuthToken = strings.TrimSpace(cfg.AuthToken)
 	cfg.RoomID = strings.TrimSpace(cfg.RoomID)
+	// The old Teams mode kept a VK Calls URL in the form even though the
+	// active Teams rooms lived in teams_rooms.json. Ignore only that stale
+	// field at runtime, retaining the stored account settings for rollback.
+	if cfg.runtimeProvider() == "vkteams" && cfg.RoomID != "" && validateOLCRTCRoomID("vkcalls", cfg.RoomID, name) == nil {
+		cfg.RoomID = ""
+	}
 	cfg.CryptoKey = strings.TrimSpace(cfg.CryptoKey)
 	cfg.Transport = strings.TrimSpace(cfg.Transport)
 	cfg.VideoCodec = strings.TrimSpace(cfg.VideoCodec)

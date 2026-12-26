@@ -473,6 +473,7 @@ function WarpTab() {
     checkInterval?: number;
     checkUrl?: string;
     autoRotate?: boolean;
+    routeYouTube?: boolean;
   }>();
 
   // Start with a 5s baseline poll; once we know the state we refetch faster if needed
@@ -515,6 +516,7 @@ function WarpTab() {
       checkInterval: undefined,
       checkUrl: '',
       autoRotate: true,
+      routeYouTube: false,
     });
     setSettingsModalOpen(true);
   };
@@ -576,7 +578,7 @@ function WarpTab() {
       setBusy(isInstallMode ? 'install' : 'settings');
       try {
         if (isInstallMode) {
-          await install(payload);
+          await install({ ...payload, routeYouTube: values.routeYouTube ?? false });
           setSettingsModalOpen(false);
         } else {
           await saveSettings(payload);
@@ -860,6 +862,15 @@ function WarpTab() {
           >
             <Switch />
           </Form.Item>
+          {isInstallMode && (
+            <Form.Item
+              name="routeYouTube"
+              label={t('pages.warp.routeYouTube')}
+              valuePropName="checked"
+            >
+              <Switch />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
     </>

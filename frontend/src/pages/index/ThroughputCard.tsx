@@ -1,14 +1,13 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Card, theme } from 'antd';
+import { Alert, Card, Segmented, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 
 import { SizeFormatter } from '@/utils';
 import { Sparkline } from '@/components/viz';
+import { setSpeedUnit, useSpeedFormatter, useSpeedUnit } from '@/hooks/useSpeedUnit';
 import type { Status } from '@/models/status';
 import { mean, peak } from './useOverviewHistory';
-import OverviewRangeSelect from './OverviewRangeSelect';
-import type { OverviewRange } from './OverviewRangeSelect';
 
 interface ThroughputCardProps {
   status: Status;
@@ -16,8 +15,6 @@ interface ThroughputCardProps {
   down: number[];
   labels: string[];
   isMobile: boolean;
-  range: OverviewRange;
-  onRangeChange: (range: OverviewRange) => void;
 }
 
 export default function ThroughputCard({
@@ -26,21 +23,23 @@ export default function ThroughputCard({
   down,
   labels,
   isMobile,
-  range,
-  onRangeChange,
 }: ThroughputCardProps) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const accent = token.colorPrimary;
   const downColor = token.colorTextTertiary;
   const available = status.metricAvailable('netTraffic');
+  const upAvailable = available && status.metricAvailable('netUp');
+  const downAvailable = available && status.metricAvailable('netDown');
+  const formatSpeed = useSpeedFormatter();
+  const speedUnit = useSpeedUnit();
 
   const referenceLines = useMemo(
     () => [
-      { y: status.netIO.down, color: downColor, dash: '2 4' },
-      { y: status.netIO.up, color: accent, dash: '2 4' },
+      ...(downAvailable ? [{ y: status.netIO.down, color: downColor, dash: '2 4' }] : []),
+      ...(upAvailable ? [{ y: status.netIO.up, color: accent, dash: '2 4' }] : []),
     ],
-    [status.netIO.up, status.netIO.down, accent, downColor],
+    [status.netIO.up, status.netIO.down, accent, downColor, upAvailable, downAvailable],
   );
 
   return (
@@ -62,7 +61,8 @@ export default function ThroughputCard({
         <div>
           <div className="ov-kicker">{t('pages.index.overallSpeed')}</div>
           <div className="ov-sub">
-            {`${t('pages.index.throughputSub')} · ${t('pages.index.peak')} ${SizeFormatter.speedFormat(peak(down))}`}
+            {t('pages.index.throughputSub')}
+            {down.length > 0 && ` · ${t('pages.index.peak')} ${formatSpeed(peak(down))}`}
           </div>
         </div>
         <div className="ov-wide-legend">
@@ -70,22 +70,29 @@ export default function ThroughputCard({
             <ArrowUpOutlined aria-hidden style={{ color: accent }} />
             {t('pages.index.upload')}
             <span className="ov-legend-num">
-              {available ? SizeFormatter.speedFormat(status.netIO.up) : '—'}
+              {upAvailable ? formatSpeed(status.netIO.up) : '—'}
             </span>
           </div>
           <div className="ov-legend-label">
             <ArrowDownOutlined aria-hidden style={{ color: downColor }} />
             {t('pages.index.download')}
             <span className="ov-legend-num">
-              {available ? SizeFormatter.speedFormat(status.netIO.down) : '—'}
+              {downAvailable ? formatSpeed(status.netIO.down) : '—'}
             </span>
           </div>
         </div>
+        <Segmented
+          size="small"
+          aria-label={t('pages.index.speedUnit')}
+          value={speedUnit}
+          options={[
+            { value: 'bytes', label: 'B/s' },
+            { value: 'bits', label: 'bit/s' },
+          ]}
+          onChange={setSpeedUnit}
+        />
       </div>
 
-      <div className="ov-range-toolbar">
-        <OverviewRangeSelect value={range} onChange={onRangeChange} />
-      </div>
       <div className="ov-wide-chart">
         <Sparkline
           data={available ? up : []}
@@ -101,7 +108,7 @@ export default function ThroughputCard({
           stroke2={downColor}
           name1={t('pages.index.upload')}
           name2={t('pages.index.download')}
-          yFormatter={SizeFormatter.speedFormat}
+          yFormatter={formatSpeed}
           referenceLines={referenceLines}
         />
       </div>
@@ -120,14 +127,18 @@ export default function ThroughputCard({
             {available ? SizeFormatter.sizeFormat(status.netTraffic.recv) : '—'}
           </div>
         </div>
-        <span className="ov-foot-sep" />
-        <div>
-          <div className="ov-kicker">{t('pages.index.avgWindow')}</div>
-          <div className="ov-foot-value">
-            <span className="ov-foot-part">{`↑ ${SizeFormatter.speedFormat(mean(up))}`}</span>{' '}
-            <span className="ov-foot-part">{`↓ ${SizeFormatter.speedFormat(mean(down))}`}</span>
-          </div>
-        </div>
+        {up.length > 0 && down.length > 0 && (
+          <>
+            <span className="ov-foot-sep" />
+            <div>
+              <div className="ov-kicker">{t('pages.index.avgWindow')}</div>
+              <div className="ov-foot-value">
+                <span className="ov-foot-part">{`↑ ${formatSpeed(mean(up))}`}</span>{' '}
+                <span className="ov-foot-part">{`↓ ${formatSpeed(mean(down))}`}</span>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </Card>
   );

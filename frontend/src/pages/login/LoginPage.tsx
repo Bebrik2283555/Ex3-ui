@@ -33,11 +33,7 @@ import { themeModeKey, useTheme } from '@/hooks/useTheme';
 import { LoginFormSchema, TwoFactorCodeSchema, type LoginFormValues } from '@/schemas/login';
 import './LoginPage.css';
 
-const HEADLINE_INTERVAL_MS = 2000;
-
 type LoginForm = LoginFormValues;
-
-const basePath = window.X_UI_BASE_PATH || '';
 
 export default function LoginPage() {
   const { t } = useTranslation();
@@ -52,20 +48,10 @@ export default function LoginPage() {
   const [fetched, setFetched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [twoFactorEnable, setTwoFactorEnable] = useState(false);
-  const [headlineIndex, setHeadlineIndex] = useState(0);
   const methods = useForm<LoginForm>({
     defaultValues: { username: '', password: '', twoFactorCode: '' },
   });
   const [lang, setLang] = useState<string>(() => LanguageManager.getLanguage());
-
-  const headlineWords = useMemo(() => [t('pages.login.hello'), t('pages.login.title')], [t]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setHeadlineIndex((i) => (i + 1) % headlineWords.length);
-    }, HEADLINE_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [headlineWords.length]);
 
   useEffect(() => {
     let cancelled = false;
@@ -87,7 +73,8 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const msg = await HttpUtil.post('/login', values);
-      if (msg.success) window.location.href = basePath + 'panel/';
+      // The URL is still the page the user asked for; the bare base path redirects to the panel.
+      if (msg.success) window.location.reload();
     } finally {
       setSubmitting(false);
     }
@@ -160,7 +147,7 @@ export default function LoginPage() {
               id="login-theme-picker"
               shape="circle"
               size="large"
-              className="toolbar-btn"
+              className="login-toolbar-btn"
               aria-label={themeLabel}
               title={themeLabel}
               icon={themeIcon}
@@ -185,7 +172,7 @@ export default function LoginPage() {
               <Button
                 shape="circle"
                 size="large"
-                className="toolbar-btn"
+                className="login-toolbar-btn"
                 aria-label={t('pages.settings.language')}
                 icon={<TranslationOutlined aria-hidden />}
               />
@@ -204,7 +191,7 @@ export default function LoginPage() {
                   <span className="brand-accent" aria-hidden="true" />
                 </div>
                 <h2 className="welcome">
-                  <b key={headlineIndex}>{headlineWords[headlineIndex]}</b>
+                  <b>{t('pages.login.title')}</b>
                 </h2>
 
                 <FormProvider {...methods}>

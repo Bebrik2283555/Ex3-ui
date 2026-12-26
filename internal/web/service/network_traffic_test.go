@@ -31,15 +31,15 @@ func TestNetworkLegacyRatesRebaseOnMemberResetAndMembershipChanges(t *testing.T)
 	}
 	before := read([]net.IOCountersStat{{Name: "eth0", BytesSent: 100}, {Name: "ens3", BytesSent: 100}})
 	reset := read([]net.IOCountersStat{{Name: "ens3", BytesSent: 1000}, {Name: "eth0", BytesSent: 50}})
-	if got := networkTrafficRates(before, reset, time.Second); got != [4]uint64{} {
+	if got, ok := networkTrafficRates(before, reset, time.Second); ok || got != [4]uint64{} {
 		t.Fatalf("member reset hidden by aggregate increase: %v", got)
 	}
 	resumed := read([]net.IOCountersStat{{Name: "eth0", BytesSent: 150}, {Name: "ens3", BytesSent: 1100}})
-	if got := networkTrafficRates(reset, resumed, 2*time.Second); got != [4]uint64{100, 0, 0, 0} {
+	if got, ok := networkTrafficRates(reset, resumed, 2*time.Second); !ok || got != [4]uint64{100, 0, 0, 0} {
 		t.Fatalf("resumed rates=%v", got)
 	}
 	removed := read([]net.IOCountersStat{{Name: "eth0", BytesSent: 200}})
-	if got := networkTrafficRates(resumed, removed, time.Second); got != [4]uint64{} {
+	if got, ok := networkTrafficRates(resumed, removed, time.Second); ok || got != [4]uint64{} {
 		t.Fatalf("membership change rates=%v", got)
 	}
 	if _, err := selectNetworkTraffic(networkTrafficConfig{mode: "legacy"}, []net.IOCountersStat{{Name: "eth0", BytesSent: math.MaxUint64}, {Name: "ens3", BytesSent: 1}}, networkTestInterfaces(), ""); !errors.Is(err, errNetworkUnavailable) {
@@ -47,7 +47,7 @@ func TestNetworkLegacyRatesRebaseOnMemberResetAndMembershipChanges(t *testing.T)
 	}
 	zero := read([]net.IOCountersStat{{Name: "eth0"}})
 	maximum := read([]net.IOCountersStat{{Name: "eth0", BytesSent: math.MaxUint64}})
-	if got := networkTrafficRates(zero, maximum, time.Nanosecond); got != [4]uint64{} {
+	if got, ok := networkTrafficRates(zero, maximum, time.Nanosecond); ok || got != [4]uint64{} {
 		t.Fatalf("unrepresentable rate=%v", got)
 	}
 }
@@ -80,14 +80,14 @@ func TestNetworkTrafficCollectionRebasesAfterFailureAndRecovery(t *testing.T) {
 		cachedIPv4: "192.0.2.1", cachedIPv6: "N/A", nextIPv4Lookup: notDue, nextIPv6Lookup: notDue,
 	}
 	legacy := svc.GetStatus(nil)
-	if legacy.NetTraffic.Sent != 2*bytes || legacy.NetworkInterface.Mode != "legacy" {
+	if legacy.NetTraffic.Sent != 2*bytes || legacy.NetworkInterface.Mode != "legacy" || legacy.MetricAvailable("netUp") {
 		t.Fatalf("legacy default: sent=%d selection=%+v", legacy.NetTraffic.Sent, legacy.NetworkInterface)
 	}
 	if err := settings.saveSetting("networkTrafficMode", "auto"); err != nil {
 		t.Fatal(err)
 	}
 	first := svc.GetStatus(legacy)
-	if first.NetTraffic.Sent != bytes || first.NetworkInterface == nil || first.NetworkInterface.Name != "eth0" || first.NetIO.Up != 0 {
+	if first.NetTraffic.Sent != bytes || first.NetworkInterface == nil || first.NetworkInterface.Name != "eth0" || first.MetricAvailable("netUp") {
 		t.Fatalf("central initial status: %+v", first)
 	}
 	previous := first
@@ -96,23 +96,25 @@ func TestNetworkTrafficCollectionRebasesAfterFailureAndRecovery(t *testing.T) {
 		name, iface       string
 		bytes             uint64
 		failed, available bool
+		rateAvailable     bool
 		wantRate          uint64
 	}{
-		{"increasing", "eth0", bytes + 400, false, true, 200},
-		{"route changes", "ens3", 100, false, true, 0},
-		{"new route resumes", "ens3", 500, false, true, 200},
-		{"no route", "", 0, false, false, 0},
-		{"route returns", "ens3", 900, false, true, 0},
-		{"counter read fails", "ens3", 900, true, false, 0},
-		{"counter read recovers", "ens3", 1300, false, true, 0},
-		{"resumes after recovery", "ens3", 1700, false, true, 200},
+		{"increasing", "eth0", bytes + 400, false, true, true, 200},
+		{"route changes", "ens3", 100, false, true, false, 0},
+		{"new route resumes", "ens3", 500, false, true, true, 200},
+		{"idle", "ens3", 500, false, true, true, 0},
+		{"no route", "", 0, false, false, false, 0},
+		{"route returns", "ens3", 900, false, true, false, 0},
+		{"counter read fails", "ens3", 900, true, false, false, 0},
+		{"counter read recovers", "ens3", 1300, false, true, false, 0},
+		{"resumes after recovery", "ens3", 1700, false, true, true, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			iface, bytes, failed = tc.iface, tc.bytes, tc.failed
 			at = at.Add(2 * time.Second)
 			current := &Status{T: at}
 			svc.collectNetworkTraffic(current, previous)
-			if current.NetworkInterface.Available != tc.available || current.NetIO.Up != tc.wantRate || current.MetricAvailable("netTraffic") != tc.available {
+			if current.NetworkInterface.Available != tc.available || current.NetIO.Up != tc.wantRate || current.MetricAvailable("netTraffic") != tc.available || current.MetricAvailable("netUp") != tc.rateAvailable {
 				t.Fatalf("selection=%+v rates=%+v unavailable=%v", current.NetworkInterface, current.NetIO, current.UnavailableMetrics)
 			}
 			previous = current
@@ -248,14 +250,14 @@ func TestNetworkRatesRebaseIncompatibleSamples(t *testing.T) {
 		{"backwards time", previous, makeSample("eth0", 1400, 140), -time.Second, [4]uint64{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := networkTrafficRates(tc.previous, tc.current, tc.elapsed); got != tc.want {
+			if got, ok := networkTrafficRates(tc.previous, tc.current, tc.elapsed); got != tc.want || ok != (tc.name == "normal") {
 				t.Fatalf("rates = %v, want %v", got, tc.want)
 			}
 		})
 	}
 	interfaces[0].Index = 99
 	recreated := makeSample("eth0", 9000000, 500000)
-	if got := networkTrafficRates(previous, recreated, time.Second); got != [4]uint64{} {
+	if got, ok := networkTrafficRates(previous, recreated, time.Second); ok || got != [4]uint64{} {
 		t.Fatalf("recreated device rates: %v", got)
 	}
 	for _, mode := range []string{"legacy", "auto"} {
@@ -263,7 +265,7 @@ func TestNetworkRatesRebaseIncompatibleSamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := networkTrafficRates(previous, &sample, time.Second); !reflect.DeepEqual(got, [4]uint64{}) {
+		if got, ok := networkTrafficRates(previous, &sample, time.Second); ok || !reflect.DeepEqual(got, [4]uint64{}) {
 			t.Fatalf("mode switch %s: %v", mode, got)
 		}
 	}

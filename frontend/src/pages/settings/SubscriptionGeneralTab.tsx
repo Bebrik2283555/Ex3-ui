@@ -75,25 +75,23 @@ export default function SubscriptionGeneralTab({
                   onChange={(v) => updateSetting({ subJsonEnable: v })}
                 />
               </SettingListItem>
-              <SettingListItem
-                paddings="small"
-                title={t('pages.settings.subThroneEnableTitle')}
-                description={t('pages.settings.subThroneEnableDesc')}
-              >
-                <Switch
-                  checked={allSetting.subThroneEnable}
-                  onChange={(v) => updateSetting({ subThroneEnable: v })}
-                />
-              </SettingListItem>
               <SettingListItem paddings="small" title={t('pages.settings.subClashEnableTitle')}>
                 <Switch
                   checked={allSetting.subClashEnable}
                   onChange={(v) => updateSetting({ subClashEnable: v })}
                 />
               </SettingListItem>
-              {(allSetting.subJsonEnable ||
-                allSetting.subThroneEnable ||
-                allSetting.subClashEnable) && (
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.subPageEnable')}
+                description={t('pages.settings.subPageEnableDesc')}
+              >
+                <Switch
+                  checked={allSetting.subPageEnable}
+                  onChange={(v) => updateSetting({ subPageEnable: v })}
+                />
+              </SettingListItem>
+              {(allSetting.subJsonEnable || allSetting.subClashEnable) && (
                 <Alert
                   type="info"
                   showIcon
@@ -109,6 +107,17 @@ export default function SubscriptionGeneralTab({
               )}
               <SettingListItem
                 paddings="small"
+                title={t('pages.settings.subIncludeSidecars')}
+                description={t('pages.settings.subIncludeSidecarsDesc')}
+              >
+                <Switch
+                  aria-label={t('pages.settings.subIncludeSidecars')}
+                  checked={allSetting.subIncludeSidecars}
+                  onChange={(v) => updateSetting({ subIncludeSidecars: v })}
+                />
+              </SettingListItem>
+              <SettingListItem
+                paddings="small"
                 title={t('pages.settings.subHwidRejectWithConfig')}
                 description={t('pages.settings.subHwidRejectWithConfigDesc')}
               >
@@ -116,6 +125,17 @@ export default function SubscriptionGeneralTab({
                   aria-label={t('pages.settings.subHwidRejectWithConfig')}
                   checked={allSetting.subHwidRejectWithConfig}
                   onChange={(v) => updateSetting({ subHwidRejectWithConfig: v })}
+                />
+              </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.subHwidManualImportOnPage')}
+                description={t('pages.settings.subHwidManualImportOnPageDesc')}
+              >
+                <Switch
+                  aria-label={t('pages.settings.subHwidManualImportOnPage')}
+                  checked={allSetting.subHwidManualImportOnPage}
+                  onChange={(v) => updateSetting({ subHwidManualImportOnPage: v })}
                 />
               </SettingListItem>
               <SettingListItem
@@ -323,6 +343,61 @@ export default function SubscriptionGeneralTab({
                   onChange={onNumber((v) => updateSetting({ subRateLimit: v }))}
                 />
               </SettingListItem>
+
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.subLeakAlertEnable')}
+                description={t('pages.settings.subLeakAlertEnableDesc')}
+              >
+                <Switch
+                  checked={allSetting.subLeakAlertEnable ?? false}
+                  onChange={(v) => updateSetting({ subLeakAlertEnable: v })}
+                />
+              </SettingListItem>
+
+              {allSetting.subLeakAlertEnable && (
+                <>
+                  <SettingListItem
+                    paddings="small"
+                    title={t('pages.settings.subLeakAlertMaxIPs')}
+                    badge={
+                      <DefaultSettingTag
+                        settingKey="subLeakAlertMaxIPs"
+                        value={allSetting.subLeakAlertMaxIPs}
+                      />
+                    }
+                    description={t('pages.settings.subLeakAlertMaxIPsDesc')}
+                  >
+                    <InputNumber
+                      value={allSetting.subLeakAlertMaxIPs}
+                      min={2}
+                      max={100}
+                      style={{ width: '100%' }}
+                      onChange={onNumber((v) => updateSetting({ subLeakAlertMaxIPs: v }))}
+                    />
+                  </SettingListItem>
+
+                  <SettingListItem
+                    paddings="small"
+                    title={t('pages.settings.subLeakAlertWindowHours')}
+                    badge={
+                      <DefaultSettingTag
+                        settingKey="subLeakAlertWindowHours"
+                        value={allSetting.subLeakAlertWindowHours}
+                      />
+                    }
+                    description={t('pages.settings.subLeakAlertWindowHoursDesc')}
+                  >
+                    <InputNumber
+                      value={allSetting.subLeakAlertWindowHours}
+                      min={1}
+                      max={168}
+                      style={{ width: '100%' }}
+                      onChange={onNumber((v) => updateSetting({ subLeakAlertWindowHours: v }))}
+                    />
+                  </SettingListItem>
+                </>
+              )}
 
               <SettingListItem
                 paddings="small"

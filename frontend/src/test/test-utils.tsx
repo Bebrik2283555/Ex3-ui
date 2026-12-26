@@ -38,12 +38,16 @@ function openSelect(select: HTMLElement) {
   fireEvent.mouseDown(target);
 }
 
-function openDropdownOptions(): string[] {
-  return Array.from(
-    document.querySelectorAll(
-      '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option',
-    ),
-  )
+function selectDropdown(select: HTMLElement): HTMLElement {
+  const input = select.querySelector('[aria-controls]');
+  const listId = input?.getAttribute('aria-controls') ?? '';
+  const dropdown = document.getElementById(listId)?.closest('.ant-select-dropdown');
+  if (!(dropdown instanceof HTMLElement)) throw new Error('Select dropdown not found');
+  return dropdown;
+}
+
+function openDropdownOptions(select: HTMLElement): string[] {
+  return Array.from(selectDropdown(select).querySelectorAll('.ant-select-item-option'))
     .map((o) => (o.getAttribute('title') ?? o.textContent ?? '').trim())
     .filter(Boolean);
 }
@@ -57,8 +61,8 @@ export function listSelectOptions(fieldId: string): string[] {
   }
   const select = selectRootForField(fieldId);
   openSelect(select);
-  const opts = openDropdownOptions();
-  fireEvent.keyDown(select, { key: 'Escape' });
+  const opts = openDropdownOptions(select);
+  fireEvent.keyDown(select.querySelector('input') ?? select, { key: 'Escape' });
   return opts;
 }
 
@@ -72,9 +76,9 @@ export function chooseSelectOption(fieldId: string, optionText: string) {
   }
   const select = selectRootForField(fieldId);
   openSelect(select);
-  const option = Array.from(document.querySelectorAll('.ant-select-item-option')).find(
-    (o) => (o.getAttribute('title') ?? o.textContent ?? '').trim() === optionText,
-  );
+  const option = Array.from(
+    selectDropdown(select).querySelectorAll('.ant-select-item-option'),
+  ).find((o) => (o.getAttribute('title') ?? o.textContent ?? '').trim() === optionText);
   if (!option) throw new Error(`Option '${optionText}' not found for field '${fieldId}'`);
   fireEvent.click(option);
 }

@@ -293,6 +293,74 @@ func TestFormatEmbed_ForeignTextIsNotMarkdown(t *testing.T) {
 	}
 }
 
+func TestFormatEmbed_ClientTrafficHigh(t *testing.T) {
+	sub := NewSubscriber(setupTestDB(t), nil)
+	clients := []eventbus.ClientTrafficUsage{
+		{Email: "team_a*", Bytes: 7 << 30},
+		{Email: "bob", Bytes: 5<<30 + 512<<20},
+	}
+	const listed = "team\\_a\\* — 7.00GB\nbob — 5.50GB"
+	for name, tc := range map[string]struct {
+		more int
+		want string
+	}{
+		"every client listed": {more: 0, want: listed},
+		"more than the list":  {more: 3, want: listed + "\n…and 3 more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			embed, ok := sub.FormatEmbed(eventbus.Event{
+				Type:   eventbus.EventClientTrafficHigh,
+				Source: clients[0].Email,
+				Data:   &eventbus.ClientTrafficData{Clients: clients, More: tc.more, LimitMB: 5000, Minutes: 30},
+			})
+			if !ok || len(embed.Fields) != 1 {
+				t.Fatalf("expected one field, got ok=%v fields=%d", ok, len(embed.Fields))
+			}
+			if embed.Title != "Client traffic over 5000 MB within 30 minutes" || embed.Color != ColorOrange {
+				t.Errorf("title = %q color = 0x%X", embed.Title, embed.Color)
+			}
+			if got := embed.Fields[0]; got.Name != "Clients" || got.Value != tc.want {
+				t.Errorf("field = %q: %q, want Clients: %q", got.Name, got.Value, tc.want)
+			}
+		})
+	}
+}
+
+func TestFormatEmbed_SubLeakDetected(t *testing.T) {
+	sub := NewSubscriber(setupTestDB(t), NewDiscordService(setupTestDB(t)))
+	long := strings.Repeat("z", 300)
+	embed, ok := sub.FormatEmbed(eventbus.Event{
+		Type:   eventbus.EventSubLeakDetected,
+		Source: "raw-secret-subid-123",
+		Data: &eventbus.SubLeakData{
+			Fingerprint:           "sub-leaked",
+			Emails:                []string{"alice", "bob", "evil*\nperson", long},
+			MoreEmails:            2,
+			MoreEmailsApprox:      true,
+			DistinctIPs:           6,
+			DistinctIPsLowerBound: true,
+			LimitIPs:              5,
+			WindowHours:           24,
+			SampleIPs:             []string{"198.51.100.1", "198.51.100.2"},
+		},
+	})
+	if !ok {
+		t.Fatal("expected embed for sub.leak.detected")
+	}
+	if embed.Title != "Suspected subscription sharing: 6+ distinct addresses (limit 5) within 24 hours" || embed.Color != ColorRed {
+		t.Errorf("title = %q color = 0x%X", embed.Title, embed.Color)
+	}
+	if len(embed.Fields) != 3 || embed.Fields[0].Name != "Fingerprint" || embed.Fields[0].Value != "sub-leaked" {
+		t.Errorf("unexpected fields: %+v", embed.Fields)
+	}
+	if !strings.Contains(embed.Fields[1].Value, "alice, bob, evil\\* person, zzz") || !strings.HasSuffix(embed.Fields[1].Value, "(+2 approx)") {
+		t.Errorf("clients field = %q", embed.Fields[1].Value)
+	}
+	if strings.Contains(embed.Title+embed.Fields[0].Value+embed.Fields[1].Value, "raw-secret-subid-123") {
+		t.Fatal("embed disclosed raw event Source")
+	}
+}
+
 func TestHandleEvent_EndToEndWithServer(t *testing.T) {
 	settingService := setupTestDB(t)
 	_ = settingService.SetDiscordBotEnable(true)

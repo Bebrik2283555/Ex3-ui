@@ -19,10 +19,13 @@ import {
 
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useUnsavedChangesGuard, type NavigationPredicate } from '@/hooks/useUnsavedChangesGuard';
 import { useXraySetting } from '@/hooks/useXraySetting';
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
+import { XRAY_ROUTE_PATHS } from '@/routes/panelRoutes';
 import AppSidebar from '@/layouts/AppSidebar';
 import { JsonEditor } from '@/components/form';
+import { parseJsonObject } from '@/lib/xray/json-error';
 import { setMessageInstance } from '@/utils/messageBus';
 
 import { BasicsTab } from './basics';
@@ -37,6 +40,7 @@ import {
 } from './balancers/balancer-loopback';
 import { DnsTab } from './dns';
 import { WarpModal, NordModal, PiaModal } from './overrides';
+import { keepOutboundSwitch } from '@/lib/xray/outbound-availability';
 import './XrayPage.css';
 
 const SECTION_SLUGS = ['basic', 'routing', 'outbound', 'balancer', 'dns', 'advanced'];
@@ -65,16 +69,15 @@ export default function XrayPage() {
     setOutboundTestUrl,
     inboundTags,
     clientReverseTags,
+    externalOutbounds,
     subscriptionOutbounds,
     subscriptionOutboundTags,
     outboundsTraffic,
     outboundTestStates,
-    subscriptionTestStates,
     testingAll,
     fetchAll,
     resetOutboundsTraffic,
     testOutbound,
-    testSubscriptionOutbound,
     testAllOutbounds,
     saveAll,
     resetToDefault,
@@ -86,6 +89,19 @@ export default function XrayPage() {
   const [advSettings, setAdvSettings] = useState<AdvKey>('xraySetting');
   const location = useLocation();
   const navigate = useNavigate();
+  const shouldBlockNavigation = useCallback<NavigationPredicate>(
+    ({ currentLocation, nextLocation }) =>
+      currentLocation.pathname !== nextLocation.pathname &&
+      !(
+        XRAY_ROUTE_PATHS.has(currentLocation.pathname) &&
+        XRAY_ROUTE_PATHS.has(nextLocation.pathname)
+      ),
+    [],
+  );
+  const { modalHolder: unsavedModalHolder, confirmLeave } = useUnsavedChangesGuard({
+    dirty: !saveDisabled,
+    shouldBlock: shouldBlockNavigation,
+  });
   const sectionSlug = location.hash.replace(/^#/, '');
   const activeSection = SECTION_SLUGS.includes(sectionSlug) ? sectionSlug : 'basic';
 
@@ -101,16 +117,6 @@ export default function XrayPage() {
     [setTemplateSettings],
   );
 
-  async function onTestOutbound(idx: number, mode: string) {
-    const outbound = templateSettings?.outbounds?.[idx];
-    if (outbound) await testOutbound(idx, outbound, mode);
-  }
-
-  async function onTestSubscription(outbound: Record<string, unknown>, mode: string) {
-    const tag = typeof outbound?.tag === 'string' ? outbound.tag : '';
-    if (tag) await testSubscriptionOutbound(tag, outbound, mode);
-  }
-
   function onAddOutbound(outbound: Record<string, unknown>) {
     mutate((tt) => {
       if (!Array.isArray(tt.outbounds)) tt.outbounds = [];
@@ -125,7 +131,10 @@ export default function XrayPage() {
   }) {
     mutate((tt) => {
       if (!tt.outbounds || payload.index < 0) return;
-      tt.outbounds[payload.index] = payload.outbound as never;
+      tt.outbounds[payload.index] = keepOutboundSwitch(
+        tt.outbounds[payload.index],
+        payload.outbound,
+      ) as never;
       if (payload.oldTag && payload.newTag) {
         propagateOutboundTagRename(tt, payload.oldTag, payload.newTag);
       }
@@ -186,10 +195,9 @@ export default function XrayPage() {
   }
 
   function onSaveAll() {
-    try {
-      JSON.parse(xraySetting);
-    } catch (e) {
-      messageApi.error(`Advanced JSON: ${(e as Error).message}`);
+    const parsed = parseJsonObject(xraySetting, 'Advanced JSON');
+    if (!parsed.ok) {
+      messageApi.error(parsed.error);
       navigate('/xray#advanced');
       return;
     }
@@ -223,6 +231,7 @@ export default function XrayPage() {
             setTemplateSettings={setTemplateSettings}
             inboundTags={inboundTags}
             clientReverseTags={clientReverseTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />
@@ -234,15 +243,16 @@ export default function XrayPage() {
             setTemplateSettings={setTemplateSettings}
             outboundsTraffic={outboundsTraffic}
             outboundTestStates={outboundTestStates}
-            subscriptionTestStates={subscriptionTestStates}
             testingAll={testingAll}
             inboundTags={inboundTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutbounds={subscriptionOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
+            openvpnEnabled={xs.openvpnEnabled}
+            openvpnStatuses={xs.openvpnStatuses}
             isMobile={isMobile}
             onResetTraffic={resetOutboundsTraffic}
-            onTest={onTestOutbound}
-            onTestSubscription={onTestSubscription}
+            onTest={testOutbound}
             onTestAll={testAllOutbounds}
             onShowWarp={() => setWarpOpen(true)}
             onShowNord={() => setNordOpen(true)}
@@ -256,6 +266,7 @@ export default function XrayPage() {
             templateSettings={templateSettings}
             setTemplateSettings={setTemplateSettings}
             clientReverseTags={clientReverseTags}
+            externalOutbounds={externalOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
             isMobile={isMobile}
           />
@@ -307,8 +318,9 @@ export default function XrayPage() {
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
+      {unsavedModalHolder}
       <Layout className={pageClass}>
-        <AppSidebar />
+        <AppSidebar confirmLeave={confirmLeave} />
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
@@ -333,18 +345,18 @@ export default function XrayPage() {
                   }
                 />
               ) : (
-                <Row gutter={[isMobile ? 8 : 16, isMobile ? 0 : 12]}>
+                <Row gutter={[isMobile ? 8 : 16, isMobile ? 8 : 12]}>
                   <Col span={24}>
                     <Card hoverable>
                       <Row className="header-row">
-                        <Col xs={24} sm={14} className="header-actions">
+                        <Col xs={24} sm={10} className="header-actions">
                           <Space>
                             <Button type="primary" disabled={saveDisabled} onClick={onSaveAll}>
                               {t('pages.xray.save')}
                             </Button>
                           </Space>
                         </Col>
-                        <Col xs={24} sm={10} className="header-info">
+                        <Col xs={24} sm={14} className="header-info">
                           <FloatButton.BackTop target={scrollTarget} visibilityHeight={200} />
                           <Alert type="warning" showIcon title={t('pages.settings.infoDesc')} />
                         </Col>

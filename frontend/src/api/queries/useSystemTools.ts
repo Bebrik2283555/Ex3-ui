@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { HttpUtil } from '@/utils';
+import type { DNSBenchmarkResult } from '@/generated/types';
 
 const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } };
 
@@ -11,7 +12,7 @@ export interface OptimizeStatus {
   swapSizeMiB: number;
   swapActive: boolean;
   dnsSet: boolean;
-  dnsResolvers: string[];
+  dnsResolvers: string[] | null;
   platformSupported: boolean;
   error?: string;
 }
@@ -35,6 +36,8 @@ export interface OptimizeApplyOptions {
   swap: boolean;
   swapSize: number;
 }
+
+const OPTIMIZE_STATUS_KEY = ['optimize', 'status'] as const;
 
 export interface ZapretStatus {
   installed: boolean;
@@ -63,10 +66,11 @@ export interface HostsFile {
 
 export function useOptimizeStatus() {
   return useQuery({
-    queryKey: ['optimize', 'status'],
-    queryFn: async (): Promise<OptimizeStatus> => {
+    queryKey: OPTIMIZE_STATUS_KEY,
+    queryFn: async ({ signal }): Promise<OptimizeStatus> => {
       const msg = await HttpUtil.get<OptimizeStatus>('/panel/api/optimize/status', undefined, {
         silent: true,
+        signal,
       });
       if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch optimize status');
       return msg.obj ?? EMPTY_OPTIMIZE_STATUS;
@@ -76,22 +80,40 @@ export function useOptimizeStatus() {
 
 export function useOptimizeMutations() {
   const queryClient = useQueryClient();
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['optimize'] });
+  const refreshStatus = () =>
+    queryClient.invalidateQueries({ queryKey: OPTIMIZE_STATUS_KEY, exact: true });
 
   const apply = useMutation({
-    mutationFn: (opts: OptimizeApplyOptions) =>
-      HttpUtil.post('/panel/api/optimize/apply', opts, JSON_HEADERS),
-    onSuccess: () => invalidate(),
+    mutationFn: async (opts: OptimizeApplyOptions) => {
+      const msg = await HttpUtil.post('/panel/api/optimize/apply', opts, {
+        ...JSON_HEADERS,
+        silent: true,
+      });
+      if (!msg.success) throw new Error(msg.msg);
+    },
+    // Earlier steps may already have changed the server when a later one fails.
+    onSettled: refreshStatus,
   });
   const revert = useMutation({
-    mutationFn: () => HttpUtil.post('/panel/api/optimize/revert'),
-    onSuccess: () => invalidate(),
+    mutationFn: async () => {
+      const msg = await HttpUtil.post('/panel/api/optimize/revert', undefined, { silent: true });
+      if (!msg.success) throw new Error(msg.msg);
+    },
+    onSettled: refreshStatus,
+  });
+  const benchmark = useMutation({
+    mutationFn: async () => {
+      const msg = await HttpUtil.post<DNSBenchmarkResult>(
+        '/panel/api/optimize/dns-benchmark',
+        undefined,
+        { silent: true, timeout: 12_000 },
+      );
+      if (!msg.success || !msg.obj) throw new Error(msg.msg);
+      return msg.obj;
+    },
   });
 
-  return {
-    apply: (opts: OptimizeApplyOptions) => apply.mutateAsync(opts),
-    revert: () => revert.mutateAsync(),
-  };
+  return { apply, revert, benchmark };
 }
 
 export function useZapretStatus() {
@@ -231,6 +253,7 @@ export function useHostsFileMutations() {
 }
 
 export interface DnsResolverEntry {
+  server?: string;
   domain: string;
   ip: string;
   status: string;
@@ -240,21 +263,31 @@ export interface DnsResolverEntry {
 }
 
 export interface DnsResolverSettings {
+  dnsServers: string[];
   enabled: boolean;
   dnsServer: string;
   intervalHours: number;
   domains: string[];
 }
 
-export interface DnsTestResult {
+export interface DnsServerScore {
+  server: string;
+  verified: number;
+  total: number;
+  selected: number;
+  latencyMs: number;
+}
+
+export interface DnsAvailability {
+  server: string;
   success: boolean;
   latencyMs: number;
-  ip?: string;
-  server?: string;
-  error?: string;
 }
 
 export interface DnsResolverStatus {
+  dnsServers?: string[];
+  presets?: Record<string, string[]>;
+  scores?: DnsServerScore[];
   enabled: boolean;
   dnsServer: string;
   intervalHours: number;
@@ -269,7 +302,7 @@ export interface DnsResolverStatus {
 
 export const EMPTY_DNS_RESOLVER_STATUS: DnsResolverStatus = {
   enabled: false,
-  dnsServer: 'https://dns.comss.one/dns-query',
+  dnsServer: 'https://dns.malw.link/dns-query',
   intervalHours: 12,
   domains: [],
   defaultDomains: [],
@@ -322,12 +355,21 @@ export function useDnsResolverMutations() {
     onSuccess: () => invalidate(),
   });
 
-  const testDns = useMutation({
-    mutationFn: (dnsServer: string) =>
-      HttpUtil.post<DnsTestResult>(
+  const checkAvailability = useMutation({
+    mutationFn: (dnsServers: string[]) =>
+      HttpUtil.post<DnsAvailability[]>(
         '/panel/api/dnsresolver/test',
-        { dnsServer },
-        { ...JSON_HEADERS, silent: true },
+        { dnsServers },
+        { ...JSON_HEADERS, silent: true, timeout: 8000 },
+      ),
+  });
+
+  const testDns = useMutation({
+    mutationFn: (dnsServers: string[]) =>
+      HttpUtil.post<DnsServerScore[]>(
+        '/panel/api/dnsresolver/compare',
+        { dnsServers },
+        { ...JSON_HEADERS, silent: true, timeout: 50000 },
       ),
   });
 
@@ -335,7 +377,8 @@ export function useDnsResolverMutations() {
     saveSettings: (settings: DnsResolverSettings) => saveSettings.mutateAsync(settings),
     saveDomains: (domains: string[]) => saveDomains.mutateAsync(domains),
     resolve: () => resolve.mutateAsync(),
-    testDns: (dnsServer: string) => testDns.mutateAsync(dnsServer),
+    testDns: (dnsServers: string[]) => testDns.mutateAsync(dnsServers),
+    checkAvailability: (dnsServers: string[]) => checkAvailability.mutateAsync(dnsServers),
   };
 }
 
@@ -365,6 +408,8 @@ export interface WarpSettings {
   checkUrl: string;
   autoRotate: boolean;
 }
+
+type WarpInstallOptions = WarpSettings & { routeYouTube: boolean };
 
 export const DEFAULT_WARP_SETTINGS: WarpSettings = {
   domains: [],
@@ -473,7 +518,7 @@ export function useWarpMutations() {
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['warp'] });
 
   const install = useMutation({
-    mutationFn: (settings?: WarpSettings) =>
+    mutationFn: (settings?: WarpInstallOptions) =>
       HttpUtil.post('/panel/api/warp/install', settings, JSON_HEADERS),
     onSuccess: () => invalidate(),
   });
@@ -504,7 +549,7 @@ export function useWarpMutations() {
   });
 
   return {
-    install: (settings?: WarpSettings) => install.mutateAsync(settings),
+    install: (settings?: WarpInstallOptions) => install.mutateAsync(settings),
     uninstall: () => uninstall.mutateAsync(),
     start: () => start.mutateAsync(),
     stop: () => stop.mutateAsync(),

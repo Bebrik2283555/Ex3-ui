@@ -12,6 +12,7 @@ import {
   Modal,
   Result,
   Row,
+  Select,
   Space,
   Spin,
   Switch,
@@ -36,6 +37,7 @@ import {
 } from '@ant-design/icons';
 
 import { useTheme } from '@/hooks/useTheme';
+import { selectTagRender } from '@/components/form';
 import { usePageTitle } from '@/hooks/usePageTitle';
 import { setMessageInstance } from '@/utils/messageBus';
 import AppSidebar from '@/layouts/AppSidebar';
@@ -46,7 +48,8 @@ import {
   useDnsResolverMutations,
   type DnsResolverEntry,
   type DnsResolverSettings,
-  type DnsTestResult,
+  type DnsServerScore,
+  type DnsAvailability,
 } from '@/api/queries/useSystemTools';
 
 const { Text, Title } = Typography;
@@ -184,12 +187,14 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [domainsModalOpen, setDomainsModalOpen] = useState(false);
   const [domainsText, setDomainsText] = useState('');
-  const [settingsForm] = Form.useForm<{ dnsServer: string; intervalHours: number }>();
+  const [settingsForm] = Form.useForm<{ dnsServers: string[]; intervalHours: number }>();
 
   const { data: status, isLoading, isError, refetch } = useDnsResolverStatus(3000);
-  const { saveSettings, saveDomains, resolve, testDns } = useDnsResolverMutations();
-  const [testResult, setTestResult] = useState<DnsTestResult | null>(null);
-  const [testingDns, setTestingDns] = useState(false);
+  const { saveSettings, saveDomains, resolve, testDns, checkAvailability } =
+    useDnsResolverMutations();
+  const [testResult, setTestResult] = useState<DnsServerScore[] | null>(null);
+  const [testing, setTesting] = useState<'availability' | 'resolution' | null>(null);
+  const [availability, setAvailability] = useState<DnsAvailability[] | null>(null);
 
   useEffect(() => {
     if (!status) return;
@@ -197,40 +202,44 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
     // editing, especially after disabling auto-update.
     if (settingsForm.isFieldsTouched()) return;
     settingsForm.setFieldsValue({
-      dnsServer: status.dnsServer,
+      dnsServers: status.dnsServers?.length ? status.dnsServers : [status.dnsServer],
       intervalHours: status.intervalHours,
     });
   }, [status, settingsForm]);
 
-  const onTestDns = async () => {
-    const srv = (settingsForm.getFieldValue('dnsServer') as string | undefined)?.trim();
-    setTestingDns(true);
-    setTestResult(null);
+  const scores = testResult ?? status?.scores ?? [];
+  const groups = Object.entries(status?.presets ?? {});
+  const onTestDns = async (mode: 'availability' | 'resolution') => {
+    const servers = settingsForm.getFieldValue('dnsServers') as string[] | undefined;
+    if (!servers?.length) {
+      void settingsForm.validateFields(['dnsServers']).catch(() => undefined);
+      return;
+    }
+    setTesting(mode);
+    setAvailability(null);
+    setTestResult([]);
     try {
-      const res = await testDns(srv || '');
-      const data = res.obj ?? {
-        success: res.success,
-        latencyMs: 0,
-        server: srv || '',
-        error: res.msg || 'Error',
-      };
-      setTestResult(data);
-      if (res.success && data.success) {
-        messageApi.success(t('pages.dnsresolver.testSuccess', { latency: data.latencyMs }));
-      } else {
-        messageApi.error(data.error || t('pages.dnsresolver.testFailed'));
+      if (mode === 'availability') {
+        const res = await checkAvailability(servers);
+        if (!res.success || !res.obj) {
+          messageApi.error(res.msg || t('pages.dnsresolver.testFailed'));
+          return;
+        }
+        setAvailability(res.obj);
+        return;
       }
-    } catch (err: unknown) {
-      const e = err as { message?: string };
-      setTestResult({
-        success: false,
-        latencyMs: 0,
-        server: srv || '',
-        error: e.message || 'Error',
-      });
-      messageApi.error(e.message || t('pages.dnsresolver.testFailed'));
+      const res = await testDns(servers);
+      if (!res.success || !res.obj) {
+        messageApi.error(res.msg || t('pages.dnsresolver.testFailed'));
+        return;
+      }
+      setTestResult(res.obj);
+      if (!res.obj.some((row) => row.verified > 0))
+        messageApi.error(t('pages.dnsresolver.testFailed'));
+    } catch {
+      messageApi.error(t('pages.dnsresolver.testFailed'));
     } finally {
-      setTestingDns(false);
+      setTesting(null);
     }
   };
 
@@ -246,8 +255,9 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
     try {
       const payload: DnsResolverSettings = {
         enabled,
-        dnsServer: String(settingsForm.getFieldValue('dnsServer') ?? '').trim() || status.dnsServer,
-        intervalHours: Number(settingsForm.getFieldValue('intervalHours')) || status.intervalHours,
+        dnsServer: status.dnsServer,
+        dnsServers: status.dnsServers?.length ? status.dnsServers : [status.dnsServer],
+        intervalHours: status.intervalHours,
         domains: status.domains,
       };
       await saveSettings(payload);
@@ -264,11 +274,16 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
       try {
         const payload: DnsResolverSettings = {
           enabled: status?.enabled ?? false,
-          dnsServer: values.dnsServer.trim(),
+          dnsServer: values.dnsServers[0].trim(),
+          dnsServers: values.dnsServers,
           intervalHours: Number(values.intervalHours),
           domains: status?.domains ?? [],
         };
-        await saveSettings(payload);
+        const result = await saveSettings(payload);
+        if (result.success) {
+          setTestResult(null);
+          setAvailability(null);
+        }
       } finally {
         setBusy(null);
         await refetch();
@@ -291,6 +306,8 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
         .map((s) => s.trim())
         .filter((s) => s.length > 0 && !s.startsWith('#'));
       await saveDomains(parsed);
+      setTestResult(null);
+      setAvailability(null);
       setDomainsModalOpen(false);
     } finally {
       setBusy(null);
@@ -302,6 +319,8 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
     setBusy('resolve');
     try {
       await resolve();
+      setTestResult(null);
+      setAvailability(null);
     } finally {
       setBusy(null);
       await refetch();
@@ -321,6 +340,14 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
       dataIndex: 'domain',
       key: 'domain',
       render: (domain: string) => <Text strong>{domain}</Text>,
+    },
+    {
+      title: t('pages.dnsresolver.source'),
+      dataIndex: 'server',
+      key: 'server',
+      render: (server?: string) => (
+        <Text style={{ overflowWrap: 'anywhere' }}>{server || '\u2014'}</Text>
+      ),
     },
     {
       title: <Text type="secondary">{t('pages.dnsresolver.colStatus')}</Text>,
@@ -347,7 +374,7 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
           .filter(Boolean)
           .join(' · ');
         return (
-          <Space direction="vertical" size={2}>
+          <Space orientation="vertical" size={2}>
             {row.error ? <Tooltip title={row.error}>{tag}</Tooltip> : tag}
             {details && (
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -380,7 +407,7 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
         variant="borderless"
         style={{ marginBottom: 16 }}
       >
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
           <Space wrap size="large" align="center">
             <Space align="center">
               <Text strong>{t('pages.dnsresolver.autoUpdateLabel')}:</Text>
@@ -443,45 +470,27 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
           <Row gutter={[16, 16]}>
             <Col xs={24} md={16}>
               <Form.Item
-                name="dnsServer"
+                name="dnsServers"
                 label={t('pages.dnsresolver.dnsServerLabel')}
-                extra={
-                  <Space direction="vertical" size={2} style={{ marginTop: 4 }}>
-                    <Text type="secondary">{t('pages.dnsresolver.dnsServerHint')}</Text>
-                    {testResult && (
-                      <div style={{ marginTop: 4 }}>
-                        {testResult.success ? (
-                          <Tag color="success" icon={<CheckCircleOutlined aria-hidden />}>
-                            {t('pages.dnsresolver.testSuccess', { latency: testResult.latencyMs })}
-                            {testResult.ip ? ` (${testResult.ip})` : ''}
-                          </Tag>
-                        ) : (
-                          <Tag color="error" icon={<CloseCircleOutlined aria-hidden />}>
-                            {t('pages.dnsresolver.testFailed')}: {testResult.error}
-                          </Tag>
-                        )}
-                      </div>
-                    )}
-                  </Space>
-                }
-                rules={[{ required: true }]}
+                extra={t('pages.dnsresolver.dnsServerHint')}
+                rules={[{ required: true, type: 'array', min: 1, max: 8 }]}
               >
-                {/* The Input must be Form.Item's direct child: Space.Compact does not
-                    forward value/onChange, which silently reset the saved server. */}
-                <Input
+                <Select
+                  mode="tags"
+                  tagRender={selectTagRender}
+                  maxCount={8}
+                  disabled={!!testing}
+                  allowClear
+                  tokenSeparators={[',', ' ', '\n']}
+                  onChange={() => {
+                    setTestResult([]);
+                    setAvailability(null);
+                  }}
                   aria-label={t('pages.dnsresolver.dnsServerLabel')}
-                  placeholder="https://dns.comss.one/dns-query"
-                  addonAfter={
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<ThunderboltOutlined aria-hidden />}
-                      loading={testingDns}
-                      onClick={() => void onTestDns()}
-                    >
-                      {t('pages.dnsresolver.testDnsBtn')}
-                    </Button>
-                  }
+                  options={groups.map(([name, servers]) => ({
+                    label: name === 'doh' ? 'DNS over HTTPS' : 'UDP',
+                    options: servers.map((value) => ({ label: value, value })),
+                  }))}
                 />
               </Form.Item>
             </Col>
@@ -496,14 +505,82 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
               </Form.Item>
             </Col>
           </Row>
-          <Button
-            type="primary"
-            icon={<SaveOutlined aria-hidden />}
-            loading={busy === 'settings'}
-            onClick={() => void onSaveSettings()}
-          >
-            {t('pages.dnsresolver.saveSettingsBtn')}
-          </Button>
+          <Space orientation="vertical" size="middle">
+            <Space wrap>
+              <Button
+                icon={<ThunderboltOutlined aria-hidden />}
+                loading={testing === 'availability'}
+                disabled={!!busy || testing === 'resolution'}
+                onClick={() => void onTestDns('availability')}
+              >
+                {t('pages.dnsresolver.testDnsBtn')}
+              </Button>
+              <Button
+                icon={<SyncOutlined aria-hidden />}
+                loading={testing === 'resolution'}
+                disabled={!!busy || testing === 'availability' || !!status?.running}
+                onClick={() => void onTestDns('resolution')}
+              >
+                {t('pages.dnsresolver.testResolutionBtn')}
+              </Button>
+            </Space>
+            <Button
+              type="primary"
+              disabled={!!testing}
+              icon={<SaveOutlined aria-hidden />}
+              loading={busy === 'settings'}
+              onClick={() => void onSaveSettings()}
+            >
+              {t('pages.dnsresolver.saveSettingsBtn')}
+            </Button>
+          </Space>
+          {availability && (
+            <div role="status" style={{ marginTop: 16 }}>
+              {availability.map((row) => (
+                <div key={row.server} style={{ marginBottom: 6, overflowWrap: 'anywhere' }}>
+                  <Tag color={row.success ? 'green' : 'red'}>
+                    {row.success
+                      ? t('pages.dnsresolver.testSuccess', { latency: row.latencyMs })
+                      : t('pages.dnsresolver.testFailed')}
+                  </Tag>
+                  <Text>{row.server}</Text>
+                </div>
+              ))}
+            </div>
+          )}
+          {scores.length > 0 && (
+            <Table<DnsServerScore>
+              style={{ marginTop: 16 }}
+              title={() =>
+                testResult ? t('pages.dnsresolver.preview') : t('pages.dnsresolver.lastRunScores')
+              }
+              rowKey="server"
+              dataSource={scores}
+              size="small"
+              pagination={false}
+              scroll={{ x: 540 }}
+              columns={[
+                {
+                  title: t('pages.dnsresolver.source'),
+                  dataIndex: 'server',
+                  render: (s: string) => <Text style={{ overflowWrap: 'anywhere' }}>{s}</Text>,
+                },
+                {
+                  title: t('pages.dnsresolver.verified'),
+                  render: (_, row) => (
+                    <Tag color={row.verified ? 'green' : 'red'}>
+                      {row.verified}/{row.total}
+                    </Tag>
+                  ),
+                },
+                { title: t('pages.dnsresolver.selected'), dataIndex: 'selected' },
+                {
+                  title: t('pages.dnsresolver.handshake'),
+                  render: (_, row) => (row.verified ? String(row.latencyMs) + ' ms' : '\u2014'),
+                },
+              ]}
+            />
+          )}
         </Form>
       </Card>
 
@@ -514,6 +591,7 @@ function DnsResolverTab({ messageApi }: { messageApi: MessageApi }) {
             rowKey={(r) => r.domain}
             columns={entryColumns}
             dataSource={status.entries}
+            scroll={{ x: 650 }}
             size="small"
             pagination={{ pageSize: 15, showSizeChanger: true }}
           />

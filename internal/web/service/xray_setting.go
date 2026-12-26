@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/outboundcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -61,7 +64,25 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	// back here. Strip it before validation/storage, otherwise we save
 	// garbage the next read can't recover from without this same call.
 	newXraySettings = UnwrapXrayTemplateConfig(newXraySettings)
+	var sections struct {
+		Routing json.RawMessage `json:"routing"`
+	}
+	if err := json.Unmarshal([]byte(newXraySettings), &sections); err == nil {
+		if err := xray.ValidateRouting(sections.Routing); err != nil {
+			return common.NewError("xray template", err)
+		}
+	}
+	return s.saveEditedTemplate(newXraySettings)
+}
+
+// saveEditedTemplate stores a stored template after the panel's own edit of it. It lets a broken
+// routing rule through: that rule is not part of the edit, and refusing would lose the edit.
+func (s *XraySettingService) saveEditedTemplate(newXraySettings string) error {
+	newXraySettings, _ = outboundcompat.UpgradeTemplate(newXraySettings, outboundcompat.Upgrade)
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
+		return err
+	}
+	if err := checkOutboundChange(database.GetDB(), newXraySettings); err != nil {
 		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
@@ -98,8 +119,14 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 		if err := validateXDriveInbound(inbound.Protocol, string(inbound.Settings), string(inbound.StreamSettings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
 		}
-		if err := validateTunWfpBlockLeak(inbound.Protocol, string(inbound.Settings)); err != nil {
+		if err := validateVlessTestseed(inbound.Protocol, string(inbound.Settings)); err != nil {
 			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
+		}
+		if err := validateTunSettings(inbound.Protocol, string(inbound.Settings)); err != nil {
+			return common.NewError("xray template inbound \""+inbound.Tag+"\":", err)
+		}
+		if err := templateInboundCoreBuildError(inbound); err != nil {
+			return common.NewError("xray core rejects inbound \""+inbound.Tag+"\":", err)
 		}
 	}
 	if len(xrayConfig.OutboundConfigs) > 0 {
@@ -107,11 +134,19 @@ func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 		if err := json.Unmarshal(xrayConfig.OutboundConfigs, &outbounds); err != nil {
 			return common.NewError("xray template config invalid: outbounds is not an array:", err)
 		}
+		if slices.ContainsFunc(outbounds, openvpn.IsOutbound) {
+			if err := openvpn.ValidateOutbounds(outbounds); err != nil {
+				return err
+			}
+		}
 		coreVersion := "Unknown"
 		if process := currentXrayProcess(); process != nil {
 			coreVersion = process.GetXrayVersion()
 		}
 		for _, outbound := range outbounds {
+			if openvpn.IsOutbound(outbound) {
+				continue
+			}
 			// Panel pseudo-protocol: validated panel-side because the core's
 			// loader would reject it outright.
 			if amneziawg.IsAmneziaWGOutbound(outbound) {
@@ -221,31 +256,14 @@ func shouldSkipLegacyUnencryptedOutboundRejection(coreVersion string, outbound [
 	return slices.ContainsFunc(legacyPrivateIPPrefixes, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
-// unencryptedOutboundServerAddress reads the server address of a vless or trojan outbound in
-// any of the shapes the core loader accepts: flat, vless "vnext" or trojan "servers".
 func unencryptedOutboundServerAddress(outbound []byte) string {
-	type server struct {
-		Address string `json:"address"`
-	}
 	var probe struct {
 		Settings struct {
-			Address string   `json:"address"`
-			Vnext   []server `json:"vnext"`
-			Servers []server `json:"servers"`
+			Address string `json:"address"`
 		} `json:"settings"`
 	}
-	if json.Unmarshal(outbound, &probe) != nil {
-		return ""
-	}
-	switch {
-	case probe.Settings.Address != "":
-		return probe.Settings.Address
-	case len(probe.Settings.Vnext) > 0:
-		return probe.Settings.Vnext[0].Address
-	case len(probe.Settings.Servers) > 0:
-		return probe.Settings.Servers[0].Address
-	}
-	return ""
+	_ = json.Unmarshal(outbound, &probe)
+	return probe.Settings.Address
 }
 
 func compareXrayCoreVersions(a, b string) (int, bool) {
@@ -363,7 +381,7 @@ func (s *XraySettingService) UpdateWarpXraySetting(warpData map[string]string, w
 		if err != nil {
 			return err
 		}
-		return s.SaveXraySetting(string(outJSON))
+		return s.saveEditedTemplate(string(outJSON))
 	}
 
 	return nil
@@ -444,9 +462,16 @@ func EnsureStatsRouting(raw string) (string, error) {
 		return raw, err
 	}
 
+	var sections struct {
+		Routing json.RawMessage `json:"routing"`
+	}
+	_ = json.Unmarshal([]byte(raw), &sections)
+	normalized := normalizeRoutingTargets(sections.Routing)
+	routingChanged := !bytes.Equal(normalized, sections.Routing)
+	routingChanged = normalizeTargetField(cfg, "routing", json.RawMessage(normalized)) || routingChanged
 	var routing map[string]json.RawMessage
-	if r, ok := cfg["routing"]; ok && len(r) > 0 {
-		if err := json.Unmarshal(r, &routing); err != nil {
+	if len(normalized) > 0 {
+		if err := json.Unmarshal(normalized, &routing); err != nil {
 			return raw, err
 		}
 	}
@@ -463,7 +488,15 @@ func EnsureStatsRouting(raw string) (string, error) {
 
 	apiIdx := findApiRule(rules)
 	if apiIdx == 0 {
-		return raw, nil // already correct, don't churn the JSON
+		if !routingChanged {
+			return raw, nil
+		}
+		cfg["routing"] = json.RawMessage(normalized)
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			return raw, err
+		}
+		return string(out), nil
 	}
 
 	var apiRule map[string]any
@@ -505,29 +538,7 @@ func isApiRule(rule map[string]any) bool {
 	if outTag, _ := rule["outboundTag"].(string); outTag != "api" {
 		return false
 	}
-	raw, ok := rule["inboundTag"]
-	if !ok {
-		return false
-	}
-	// inboundTag is usually []string but can come as []any from a
-	// roundtrip through map[string]any. Accept both shapes.
-	switch tags := raw.(type) {
-	case []any:
-		for _, t := range tags {
-			if s, ok := t.(string); ok && s == "api" {
-				return true
-			}
-		}
-	case []string:
-		if slices.Contains(tags, "api") {
-			return true
-		}
-	case string:
-		if tags == "api" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(readInboundTags(rule["inboundTag"]), "api")
 }
 
 // findApiRule returns the index of the routing rule that targets the

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Form, Input, InputNumber, Select, Space, Switch } from 'antd';
 import { LoginOutlined, ReloadOutlined, SnippetsOutlined } from '@ant-design/icons';
@@ -476,6 +476,14 @@ function OlcrtcSettingsFields() {
         ? 'account'
         : 'teams';
   const isVkTeams = provider === 'vkcalls' && vkAuth === 'teams';
+  const wasVkTeams = useRef(isVkTeams);
+  useEffect(() => {
+    // The hidden room field belongs to the previous provider. Keep saved Teams invites on mount.
+    if (isVkTeams && !wasVkTeams.current) {
+      setValue('settings.sidecar.roomId', '', { shouldDirty: true, shouldValidate: true });
+    }
+    wasVkTeams.current = isVkTeams;
+  }, [isVkTeams, setValue]);
   const transport = (useWatch({ control, name: 'settings.sidecar.transport' }) ??
     DEFAULT_TRANSPORT) as string;
   const showAuthToken =
@@ -762,7 +770,7 @@ function OlcrtcSettingsFields() {
           {isVkTeams ? (
             <Alert
               style={{ marginBottom: 16 }}
-              type="warning"
+              type="info"
               showIcon
               title={t('pages.inbounds.sidecar.vkTeamsWarning')}
             />

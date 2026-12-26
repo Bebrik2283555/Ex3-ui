@@ -327,38 +327,78 @@ func TestSubscriptionHwidGateAcrossBodyRoutes(t *testing.T) {
 	}
 }
 
-// The HTML info page and the ?format=info JSON both carry per-subscriber data
-// and links, so they are gated like every body route instead of leaking a
-// subscription to a device that is over its limit.
+// Browser routes retain metadata without delivering configs for device-limited subscriptions.
 func TestSubscriptionHwidGateCoversHtmlAndInfoPages(t *testing.T) {
 	router, subID := initHwidSubRouter(t, 1)
-
 	pageRoutes := []string{
 		"/sub/" + subID,
 		"/sub/" + subID + "?html=1",
 		"/sub/" + subID + "?view=html",
-		"/sub/" + subID + "?format=info",
 		"/json/" + subID + "?html=1",
 		"/clash/" + subID + "?html=1",
 	}
 	for _, path := range pageRoutes {
-		rec := requestSub(t, router, http.MethodGet, path, "", "text/html")
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("%s without HWID = %d, want 404", path, rec.Code)
-		}
-		if rec.Header().Get("X-Hwid-Active") != "true" || rec.Header().Get("X-Hwid-Not-Supported") != "true" {
-			t.Fatalf("%s missing HWID headers = %#v", path, rec.Header())
+		page := readInjectedSubPageData(t, requestSub(t, router, http.MethodGet, path, "", "text/html"))
+		if len(page.Links) != 0 {
+			t.Fatalf("%s without HWID exposed links: %v", path, page.Links)
 		}
 	}
-
-	// A client that proves its device still gets the page: the gate blocks the
-	// limit, not the feature.
-	rec := requestSub(t, router, http.MethodGet, "/sub/"+subID+"?html=1", "device-one", "text/html")
+	rec := requestSub(t, router, http.MethodGet, "/sub/"+subID+"?format=info", "", "text/html")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("HTML sub page with HWID = %d, want 200, body=%q", rec.Code, rec.Body.String())
+		t.Fatalf("info status = %d, want 200", rec.Code)
 	}
-	if rec.Header().Get("X-Hwid-Active") != "true" {
-		t.Fatalf("HTML sub page missing active HWID header: %#v", rec.Header())
+}
+
+type injectedSubPageData struct {
+	SubURL string   `json:"subUrl"`
+	Links  []string `json:"links"`
+	Emails []string `json:"emails"`
+}
+
+func readInjectedSubPageData(t *testing.T, rec *httptest.ResponseRecorder) injectedSubPageData {
+	t.Helper()
+	_, rest, found := strings.Cut(rec.Body.String(), "window.__SUB_PAGE_DATA__=")
+	payload, _, closed := strings.Cut(rest, ";</script>")
+	if rec.Code != http.StatusOK || !found || !closed {
+		t.Fatalf("sub page = %d without injected page data: %s", rec.Code, rec.Body)
+	}
+	var data injectedSubPageData
+	if err := json.Unmarshal([]byte(payload), &data); err != nil {
+		t.Fatalf("decode page data %q: %v", payload, err)
+	}
+	return data
+}
+
+// A browser sends no X-HWID, so the page stays an info page under a device limit:
+// usage and the subscription URL, never a config an app could import.
+func TestSubPageConfigsFollowDeviceLimit(t *testing.T) {
+	const uuid = "11111111-2222-4333-8444-555555555555"
+	for _, tc := range []struct {
+		name        string
+		limit       int
+		suspended   bool
+		wantConfigs int
+	}{
+		{name: "no device limit", limit: 0, wantConfigs: 1},
+		{name: "device limit", limit: 1, wantConfigs: 0},
+		{name: "device limit on a suspended client", limit: 1, suspended: true, wantConfigs: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router, subID := initHwidSubRouter(t, tc.limit)
+			if tc.suspended {
+				if err := database.GetDB().Model(&model.ClientRecord{}).Where("sub_id = ?", subID).UpdateColumn("enable", false).Error; err != nil {
+					t.Fatalf("suspend client: %v", err)
+				}
+			}
+			rec := requestSub(t, router, http.MethodGet, "/sub/"+subID, "", "text/html")
+			data := readInjectedSubPageData(t, rec)
+			if len(data.Links) != tc.wantConfigs || strings.Contains(rec.Body.String(), uuid) != (tc.wantConfigs > 0) {
+				t.Fatalf("page configs = %q, want %d; body=%s", data.Links, tc.wantConfigs, rec.Body)
+			}
+			if !strings.HasSuffix(data.SubURL, "/sub/"+subID) || !reflect.DeepEqual(data.Emails, []string{"route@example.com"}) {
+				t.Fatalf("page lost its subscription summary: subUrl=%q emails=%q", data.SubURL, data.Emails)
+			}
+		})
 	}
 }
 

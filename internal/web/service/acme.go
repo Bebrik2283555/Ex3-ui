@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,19 +72,32 @@ func acmeEnv(home string) []string {
 	)
 }
 
-// IssueCertificate provisions a TLS certificate for domain via acme.sh in
-// standalone mode (same flow as the x-ui.sh wizard): installs acme.sh when
-// missing, requires port 80 free, installs into /root/cert/<domain>/ and lets
-// acme.sh's own cron renew it (reloadcmd restarts the panel so Xray picks up
-// the new files).
+// IssueCertificate reuses a usable TLS pair or provisions one via acme.sh
+// in standalone mode and installs it into /root/cert/<domain>/.
 func (s *ServerService) IssueCertificate(domain string) (map[string]any, error) {
+	return s.issueCertificate(domain, certRoot)
+}
+
+func (s *ServerService) issueCertificate(domain, certRoot string) (map[string]any, error) {
+	domain = strings.ToLower(strings.TrimSpace(domain))
 	if err := ValidateDomainName(domain); err != nil {
 		return nil, err
 	}
 	acmeMu.Lock()
 	defer acmeMu.Unlock()
 
-	home := acmeHome()
+	certDir := filepath.Join(certRoot, domain)
+	fullchain := filepath.Join(certDir, "fullchain.pem")
+	keyFile := filepath.Join(certDir, "privkey.pem")
+	if validDomainCertPair(fullchain, keyFile, domain, time.Now()) {
+		return map[string]any{
+			"domain":   domain,
+			"certFile": fullchain,
+			"keyFile":  keyFile,
+			"reused":   true,
+		}, nil
+	}
+
 	acmeBin, err := ensureAcmeSh()
 	if err != nil {
 		return nil, err
@@ -93,7 +108,7 @@ func (s *ServerService) IssueCertificate(domain string) (map[string]any, error) 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	env := acmeEnv(home)
+	env := acmeEnv(acmeHome())
 
 	args := []string{"--issue", "-d", domain, "--standalone", "--force"}
 	if !hasGlobalIPv4() {
@@ -106,9 +121,6 @@ func (s *ServerService) IssueCertificate(domain string) (map[string]any, error) 
 		return nil, acmeCommandError("acme issue failed", err, out)
 	}
 
-	keyFile := filepath.Join("/root", "cert", domain, "privkey.pem")
-	fullchain := filepath.Join("/root", "cert", domain, "fullchain.pem")
-	certDir := filepath.Join("/root", "cert", domain)
 	if err := os.MkdirAll(certDir, 0o755); err != nil {
 		return nil, fmt.Errorf("acme cert dir create failed: %w", err)
 	}
@@ -120,13 +132,15 @@ func (s *ServerService) IssueCertificate(domain string) (map[string]any, error) 
 	}
 	installCmd := exec.CommandContext(ctx, acmeBin, installArgs...)
 	installCmd.Env = env
-	if out, err := installCmd.CombinedOutput(); err != nil {
-		// acme.sh may report "Reload error" and exit non-zero while the cert
-		// files are already in place — verify the files, not the exit code.
-		if !certPairExists(certDir) {
+	out, err := installCmd.CombinedOutput()
+	if !validDomainCertPair(fullchain, keyFile, domain, time.Now()) {
+		if err != nil {
 			logger.Warning("acme install-cert failed for", domain, ":", strings.TrimSpace(string(out)))
 			return nil, acmeCommandError("acme install-cert failed", err, out)
 		}
+		return nil, errors.New("acme install-cert did not produce a usable certificate for " + domain)
+	}
+	if err != nil {
 		logger.Warning("acme install-cert reloadcmd failed for", domain, ", cert files already in place:", strings.TrimSpace(string(out)))
 	}
 
@@ -134,7 +148,25 @@ func (s *ServerService) IssueCertificate(domain string) (map[string]any, error) 
 		"domain":   domain,
 		"certFile": fullchain,
 		"keyFile":  keyFile,
+		"reused":   false,
 	}, nil
+}
+
+func validDomainCertPair(certFile, keyFile, domain string, now time.Time) bool {
+	for _, file := range []string{certFile, keyFile} {
+		if !filepath.IsAbs(file) {
+			return false
+		}
+		if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+			return false
+		}
+	}
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	return err == nil && !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter) && leaf.VerifyHostname(domain) == nil
 }
 
 // certReloadCommand defers the panel restart so the issuance response can
@@ -205,9 +237,8 @@ func hasGlobalIPv4() bool {
 	return false
 }
 
-// CleanupUnusedAcmeCerts removes certificates our acme flow created for the
-// inbound's tlsSettings, but only when no remaining inbound references them.
-// Best-effort: revokes/untracks in acme.sh, then deletes the files.
+// CleanupUnusedAcmeCerts removes unreferenced certificates created by this
+// flow. XHTTP certificates remain available for future inbounds.
 func CleanupUnusedAcmeCerts(streamSettings string, selfID int) {
 	for _, domain := range acmeCertPathsFromStreamSettings(streamSettings) {
 		if acmeCertInUse(domain, selfID) {
@@ -217,14 +248,15 @@ func CleanupUnusedAcmeCerts(streamSettings string, selfID int) {
 	}
 }
 
-// acmeCertPathsFromStreamSettings extracts /root/cert/<domain>/ certificate
-// file paths from an inbound's stream settings JSON (paths our own flow
-// creates; anything else is left alone).
+// acmeCertPathsFromStreamSettings extracts ACME domains eligible for cleanup
+// from the inbound's TLS certificate paths.
 func acmeCertPathsFromStreamSettings(streamSettings string) []string {
 	if streamSettings == "" {
 		return nil
 	}
 	var parsed struct {
+		Network     string `json:"network"`
+		Method      string `json:"method"`
 		TLSSettings struct {
 			Certificates []struct {
 				CertificateFile string `json:"certificateFile"`
@@ -232,6 +264,14 @@ func acmeCertPathsFromStreamSettings(streamSettings string) []string {
 		} `json:"tlsSettings"`
 	}
 	if err := json.Unmarshal([]byte(streamSettings), &parsed); err != nil {
+		return nil
+	}
+	network := parsed.Network
+	if parsed.Method != "" {
+		network = parsed.Method
+	}
+	switch strings.ToLower(network) {
+	case "xhttp", "splithttp":
 		return nil
 	}
 	var domains []string
@@ -264,7 +304,7 @@ func acmeCertInUse(domain string, selfID int) bool {
 	db := database.GetDB()
 	var count int64
 	pattern := "/root/cert/" + domain + "/"
-	if err := db.Model(&model.Inbound{}).Where("id <> ? AND stream_settings LIKE ?", selfID, "%"+pattern+"%").Count(&count).Error; err != nil {
+	if err := db.Model(&model.Inbound{}).Where("id <> ? AND (stream_settings LIKE ? OR site_state LIKE ?)", selfID, "%"+pattern+"%", "%"+pattern+"%").Count(&count).Error; err != nil {
 		logger.Warning("acme cert in-use check failed:", err)
 		return true
 	}

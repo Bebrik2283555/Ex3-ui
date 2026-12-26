@@ -112,14 +112,14 @@ func chooseNetworkDefaultRoute(routes []networkDefaultRoute, interfaces []stdnet
 	return candidates[0].iface, nil
 }
 
-func networkTrafficRates(previous, current *networkTrafficSample, elapsed time.Duration) [4]uint64 {
+func networkTrafficRates(previous, current *networkTrafficSample, elapsed time.Duration) ([4]uint64, bool) {
 	if previous == nil || current == nil || previous.source != current.source || elapsed <= 0 {
-		return [4]uint64{}
+		return [4]uint64{}, false
 	}
 	for identity, counter := range current.members {
 		before, exists := previous.members[identity]
 		if !exists || counter.BytesSent < before.BytesSent || counter.BytesRecv < before.BytesRecv || counter.PacketsSent < before.PacketsSent || counter.PacketsRecv < before.PacketsRecv {
-			return [4]uint64{}
+			return [4]uint64{}, false
 		}
 	}
 	seconds := elapsed.Seconds()
@@ -128,9 +128,9 @@ func networkTrafficRates(previous, current *networkTrafficSample, elapsed time.D
 	for i, delta := range deltas {
 		rate := float64(delta) / seconds
 		if rate >= float64(math.MaxUint64) {
-			return [4]uint64{}
+			return [4]uint64{}, false
 		}
 		rates[i] = uint64(rate)
 	}
-	return rates
+	return rates, true
 }

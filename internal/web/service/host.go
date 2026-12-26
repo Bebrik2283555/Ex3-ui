@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 
+	xtls "github.com/xtls/xray-core/transport/internet/tls"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -230,6 +232,61 @@ func adoptedHostRows(groups []*entity.HostGroup, nodeInboundId, centralInboundId
 	return rows, skipped
 }
 
+func siteListenerMoved(port int, ib *model.Inbound) bool {
+	if ib.Port == port || ib.Protocol != model.VLESS {
+		return false
+	}
+	var stream struct {
+		Network string `json:"network"`
+	}
+	return json.Unmarshal([]byte(ib.StreamSettings), &stream) == nil && stream.Network == "xhttp"
+}
+
+// Only the managed host follows a site transition. Ordinary host groups
+// and their client bindings are owned by the master after initial adoption.
+func syncNodeSiteHost(tx *gorm.DB, groups []*entity.HostGroup, remoteID, localID int, budget *int) error {
+	var desired *model.Host
+	for _, group := range groups {
+		if !strings.HasPrefix(group.GroupId, siteHostPrefix) || !slices.Contains(group.InboundIds, remoteID) {
+			continue
+		}
+		if desired != nil || len(group.Hosts) > 1 {
+			return common.NewError("ambiguous XHTTP site host")
+		}
+		scoped := *group
+		scoped.InboundIds = []int{localID}
+		desired = buildHostRows(group.GroupId, &scoped)[0]
+	}
+	var existing []model.Host
+	if err := tx.Where("inbound_id = ? AND group_id LIKE ?", localID, siteHostPrefix+"%").Find(&existing).Error; err != nil {
+		return err
+	}
+	for _, h := range existing {
+		if desired != nil && h.GroupId == desired.GroupId {
+			desired = nil
+			continue
+		}
+		if _, err := database.DeleteHosts(tx, "id = ? AND inbound_id = ?", h.Id, localID); err != nil {
+			return err
+		}
+		*budget++
+	}
+	if desired == nil {
+		return nil
+	}
+	if matched, err := siteHostExists(tx, desired); matched || err != nil {
+		return err
+	}
+	if *budget <= 0 {
+		return common.NewError("node host row limit reached")
+	}
+	if err := tx.Create(desired).Error; err != nil {
+		return err
+	}
+	*budget--
+	return nil
+}
+
 func validateInboundsExist(tx *gorm.DB, inboundIds []int) error {
 	for _, inboundId := range inboundIds {
 		var count int64
@@ -269,7 +326,7 @@ func (s *HostService) GetHostsByInbound(inboundId int) ([]*entity.HostGroup, err
 		return nil, err
 	}
 	if len(groupIds) == 0 {
-		return nil, nil
+		return []*entity.HostGroup{}, nil
 	}
 	var hosts []*model.Host
 	if err := database.GetDB().Where("group_id IN ?", groupIds).Order("sort_order asc, id asc").Find(&hosts).Error; err != nil {
@@ -296,6 +353,9 @@ func (s *HostService) GetHostGroup(groupId string) (*entity.HostGroup, error) {
 
 func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error) {
 	groupId := req.GroupId
+	if strings.HasPrefix(groupId, siteHostPrefix) {
+		return nil, errSiteFields
+	}
 	if groupId == "" {
 		groupId = random.NumLower(16)
 	}
@@ -320,6 +380,9 @@ func (s *HostService) AddHostGroup(req *entity.HostGroup) ([]*model.Host, error)
 }
 
 func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]*model.Host, error) {
+	if strings.HasPrefix(groupId, siteHostPrefix) {
+		return updateSiteHostFingerprint(groupId, req)
+	}
 	if err := validateFinalMaskJSONSalamander(req.FinalMask); err != nil {
 		return nil, err
 	}
@@ -409,6 +472,63 @@ func (s *HostService) UpdateHostGroup(groupId string, req *entity.HostGroup) ([]
 	return desired, nil
 }
 
+func updateSiteHostFingerprint(groupId string, req *entity.HostGroup) ([]*model.Host, error) {
+	fingerprint := strings.ToLower(strings.TrimSpace(req.Fingerprint))
+	if fingerprint == "" {
+		fingerprint = model.XHTTPSiteDefaultFingerprint
+	}
+	if fingerprint != "unsafe" && xtls.GetFingerprint(fingerprint) == nil {
+		return nil, common.NewError("invalid TLS fingerprint")
+	}
+
+	var rows []*model.Host
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("group_id = ?", groupId).
+			Order("id asc").Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return common.NewError("host not found")
+		}
+		requested := *req
+		if requested.GroupId == "" {
+			requested.GroupId = groupId
+		}
+		stored := groupHosts(rows)[0]
+		if !reflect.DeepEqual(siteHostProtectedFields(requested), siteHostProtectedFields(*stored)) {
+			return errSiteFields
+		}
+		if err := tx.Model(&model.Host{}).Where("group_id = ?", groupId).UpdateColumn("fingerprint", fingerprint).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			row.Fingerprint = fingerprint
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func siteHostProtectedFields(group entity.HostGroup) entity.HostGroup {
+	group.Fingerprint = ""
+	group.Snis = hostSniPool(group.Sni, group.Snis)
+	group.Sni = ""
+	if len(group.Snis) > 0 {
+		group.Sni = group.Snis[0]
+	}
+	group.SniSharedRandom = len(group.Snis) > 1 && group.SniSharedRandom
+	group.RandomCount = clampRandomCount(group.RandomCount)
+	group.Tags = append([]string(nil), group.Tags...)
+	group.Alpn = append([]string(nil), group.Alpn...)
+	group.PinnedPeerCertSha256 = append([]string(nil), group.PinnedPeerCertSha256...)
+	group.ExcludeFromSubTypes = append([]string(nil), group.ExcludeFromSubTypes...)
+	group.NodeGuids = append([]string(nil), group.NodeGuids...)
+	return group
+}
+
 // MoveInboundSni follows a REALITY inbound to a new SNI: a Host's own SNI overrides serverNames in
 // links. Only this inbound's rows change, because a shared group's other inbounds keep their target.
 func (s *HostService) MoveInboundSni(inboundId int, oldNames []string, newSni string) error {
@@ -443,6 +563,9 @@ func (s *HostService) MoveInboundSni(inboundId int, oldNames []string, newSni st
 }
 
 func (s *HostService) DeleteHostGroup(groupId string) error {
+	if strings.HasPrefix(groupId, siteHostPrefix) {
+		return errSiteFields
+	}
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("host_group_id = ?", groupId).
 			Delete(&model.HostGroupClientGroup{}).Error; err != nil {
@@ -454,10 +577,18 @@ func (s *HostService) DeleteHostGroup(groupId string) error {
 }
 
 func (s *HostService) SetHostGroupEnable(groupId string, enable bool) error {
+	if strings.HasPrefix(groupId, siteHostPrefix) {
+		return errSiteFields
+	}
 	return database.GetDB().Model(&model.Host{}).Where("group_id = ?", groupId).Update("is_disabled", !enable).Error
 }
 
 func (s *HostService) SetHostsGroupEnable(groupIds []string, enable bool) error {
+	for _, id := range groupIds {
+		if strings.HasPrefix(id, siteHostPrefix) {
+			return errSiteFields
+		}
+	}
 	if len(groupIds) == 0 {
 		return nil
 	}
@@ -465,6 +596,11 @@ func (s *HostService) SetHostsGroupEnable(groupIds []string, enable bool) error 
 }
 
 func (s *HostService) DeleteHostsGroup(groupIds []string) error {
+	for _, id := range groupIds {
+		if strings.HasPrefix(id, siteHostPrefix) {
+			return errSiteFields
+		}
+	}
 	if len(groupIds) == 0 {
 		return nil
 	}

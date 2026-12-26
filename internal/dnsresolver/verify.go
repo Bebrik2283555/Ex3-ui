@@ -63,6 +63,7 @@ func needsRegionGate(domain string) bool {
 
 // probe is a candidate address that answered a TLS handshake for its domain.
 type probe struct {
+	source  string
 	IP      string
 	Region  string
 	Latency time.Duration
@@ -85,6 +86,7 @@ func resolveBest(ctx context.Context, server, domain string) (probe, error) {
 		best, err := probeBest(ctx, domain, candidates)
 		if err == nil {
 			if i > 0 {
+				best.source = src
 				logger.Infof("SmartDNS: %s resolved via fallback %s", domain, src)
 			}
 			return best, nil

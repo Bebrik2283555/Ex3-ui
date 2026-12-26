@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Button,
   Card,
   Checkbox,
@@ -14,6 +15,7 @@ import {
   Select,
   Space,
   Spin,
+  Table,
   Typography,
   message,
 } from 'antd';
@@ -25,11 +27,14 @@ import { selectTagRender } from '@/components/form';
 import { setMessageInstance } from '@/utils/messageBus';
 import AppSidebar from '@/layouts/AppSidebar';
 import { useOptimizeStatus, useOptimizeMutations } from '@/api/queries/useSystemTools';
+import type { DNSBenchmarkResolver } from '@/generated/types';
 
 const { Text, Title } = Typography;
+const DEFAULT_DNS_RESOLVERS = ['1.1.1.1', '1.0.0.1'];
+const DNS_OPTIONS = [...DEFAULT_DNS_RESOLVERS, '8.8.8.8', '8.8.4.4'];
 
 export default function OptimizePage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const [messageApi, messageContextHolder] = message.useMessage();
   useEffect(() => {
@@ -37,17 +42,26 @@ export default function OptimizePage() {
   }, [messageApi]);
   usePageTitle();
 
-  const { data: status, isLoading, isError, refetch } = useOptimizeStatus();
-  const { apply, revert } = useOptimizeMutations();
+  const { data: status, isLoading, isError } = useOptimizeStatus();
+  const { apply, revert, benchmark } = useOptimizeMutations();
   const [dns, setDns] = useState(true);
   const [bbr, setBbr] = useState(true);
   const [tcp, setTcp] = useState(true);
   const [swap, setSwap] = useState(false);
   const [swapSize, setSwapSize] = useState(1024);
-  const [dnsResolvers, setDnsResolvers] = useState<string[]>(['1.1.1.1', '1.0.0.1']);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [dnsSelection, setDnsSelection] = useState<string[] | null>(null);
+  const busy = apply.isPending || revert.isPending || benchmark.isPending;
 
-  const allApplied = !!status && status.bbrEnabled && status.tcpBufferTuned && status.dnsSet;
+  const allApplied = !isError && status?.bbrEnabled && status.tcpBufferTuned && status.dnsSet;
+  const appliedDnsResolvers = status?.dnsSet ? status.dnsResolvers : null;
+  const dnsResolvers =
+    dnsSelection ?? (appliedDnsResolvers?.length ? appliedDnsResolvers : DEFAULT_DNS_RESOLVERS);
+  const dnsOptions = [
+    ...new Set([
+      ...(benchmark.data?.results.map(({ resolver }) => resolver) ?? []),
+      ...DNS_OPTIONS,
+    ]),
+  ].map((resolver) => ({ value: resolver, label: resolver }));
 
   const pageClass = useMemo(() => {
     const c = ['optimize-page'];
@@ -56,22 +70,27 @@ export default function OptimizePage() {
     return c.join(' ');
   }, [isDark, isUltra]);
 
-  const runApply = async () => {
-    setBusy('apply');
+  const runApply = () =>
+    apply.mutate(
+      { dns, bbr, tcp, swap, swapSize, dnsResolvers },
+      {
+        onSuccess: () => messageApi.success(t('pages.optimize.applySuccess')),
+        onError: (err) => messageApi.error(err.message || t('pages.optimize.applyFailed')),
+      },
+    );
+
+  const runRevert = () =>
+    revert.mutate(undefined, {
+      onSuccess: () => messageApi.success(t('pages.optimize.revertSuccess')),
+      onError: (err) => messageApi.error(err.message || t('pages.optimize.revertFailed')),
+    });
+
+  const runDnsBenchmark = async () => {
     try {
-      await apply({ dns, bbr, tcp, swap, swapSize, dnsResolvers });
-    } finally {
-      setBusy(null);
-      await refetch();
-    }
-  };
-  const runRevert = async () => {
-    setBusy('revert');
-    try {
-      await revert();
-    } finally {
-      setBusy(null);
-      await refetch();
+      const result = await benchmark.mutateAsync();
+      if (result.recommended.length > 0) setDnsSelection(result.recommended);
+    } catch {
+      messageApi.error(t('pages.optimize.benchmarkDnsFailed'));
     }
   };
 
@@ -80,27 +99,30 @@ export default function OptimizePage() {
     if (!status.platformSupported) {
       return <Result status="warning" title={status.error || t('pages.optimize.notSupported')} />;
     }
-    const item = (label: React.ReactNode, ok: boolean | undefined) => (
-      <Col xs={24} sm={12} md={8}>
+    const item = (label: string, ok: boolean) => (
+      <Col xs={24} sm={12} md={8} role="group" aria-label={label}>
         <Space>
           {ok ? (
-            <CheckCircleOutlined aria-hidden style={{ color: '#52c41a' }} />
+            <CheckCircleOutlined aria-label={t('enabled')} style={{ color: '#52c41a' }} />
           ) : (
-            <CloseCircleOutlined aria-hidden style={{ color: '#ff4d4f' }} />
+            <CloseCircleOutlined aria-label={t('disabled')} style={{ color: '#ff4d4f' }} />
           )}
           <Text>{label}</Text>
         </Space>
       </Col>
     );
     return (
-      <Row gutter={[16, 12]}>
+      <Row gutter={[16, 12]} aria-live="polite">
         {item(t('pages.optimize.bbr'), status.bbrEnabled)}
         {item(t('pages.optimize.tcpBuffer'), status.tcpBufferTuned)}
         {item(
           `${t('pages.optimize.swap')} (${status.swapSizeMiB} MiB)`,
           status.swapEnabled && status.swapActive,
         )}
-        {item(`${t('pages.optimize.dns')} (${status.dnsResolvers.join(', ')})`, status.dnsSet)}
+        {item(
+          `${t('pages.optimize.dns')} (${status.dnsResolvers?.join(', ') ?? ''})`,
+          status.dnsSet,
+        )}
       </Row>
     );
   };
@@ -131,7 +153,11 @@ export default function OptimizePage() {
                     variant="borderless"
                     style={{ marginBottom: 16 }}
                   >
-                    {renderStatus()}
+                    {isError ? (
+                      <Alert type="error" title={t('pages.optimize.loadFailed')} />
+                    ) : (
+                      renderStatus()
+                    )}
                   </Card>
 
                   <Card
@@ -150,22 +176,42 @@ export default function OptimizePage() {
                       <Result
                         status="success"
                         title={t('pages.optimize.allApplied')}
-                        subTitle={t('pages.optimize.allAppliedDesc')}
+                        subTitle={
+                          status.swapEnabled && status.swapActive
+                            ? t('pages.optimize.allAppliedWithSwapDesc')
+                            : t('pages.optimize.allAppliedDesc')
+                        }
                         extra={
                           <Button
                             danger
-                            loading={busy === 'revert'}
-                            onClick={() => void runRevert()}
+                            disabled={busy}
+                            loading={revert.isPending}
+                            onClick={runRevert}
                           >
                             {t('pages.optimize.revert')}
                           </Button>
                         }
                       />
                     ) : (
-                      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-                        <Checkbox checked={dns} onChange={(e) => setDns(e.target.checked)}>
-                          {t('pages.optimize.dnsOption')}
-                        </Checkbox>
+                      <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+                        <Space wrap>
+                          <Checkbox
+                            checked={dns}
+                            disabled={benchmark.isPending}
+                            onChange={(e) => setDns(e.target.checked)}
+                          >
+                            {t('pages.optimize.dnsOption')}
+                          </Checkbox>
+                          <Button
+                            size="small"
+                            className="optimize-dns-benchmark"
+                            disabled={!dns || busy || !status.platformSupported}
+                            loading={benchmark.isPending}
+                            onClick={() => void runDnsBenchmark()}
+                          >
+                            {t('pages.optimize.benchmarkDns')}
+                          </Button>
+                        </Space>
                         {dns && (
                           <Select
                             aria-label={t('pages.optimize.dnsOption')}
@@ -174,14 +220,76 @@ export default function OptimizePage() {
                             style={{ width: '100%', maxWidth: 420 }}
                             value={dnsResolvers}
                             placeholder="1.1.1.1, 1.0.0.1"
-                            onChange={(values: string[]) => setDnsResolvers(values.slice(0, 3))}
-                            options={[
-                              { value: '1.1.1.1', label: '1.1.1.1' },
-                              { value: '1.0.0.1', label: '1.0.0.1' },
-                              { value: '8.8.8.8', label: '8.8.8.8' },
-                              { value: '8.8.4.4', label: '8.8.4.4' },
-                            ]}
+                            disabled={benchmark.isPending}
+                            onChange={(values: string[]) => setDnsSelection(values.slice(0, 3))}
+                            options={dnsOptions}
                           />
+                        )}
+                        {dns && benchmark.data && (
+                          <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+                            {benchmark.data.recommended.length === 0 ? (
+                              <Alert
+                                type="warning"
+                                title={t('pages.optimize.benchmarkDnsNoResults')}
+                              />
+                            ) : (
+                              benchmark.data.recommended.length === dnsResolvers.length &&
+                              benchmark.data.recommended.every(
+                                (resolver, index) => resolver === dnsResolvers[index],
+                              ) && (
+                                <Alert
+                                  type="info"
+                                  title={t('pages.optimize.benchmarkDnsSelected', {
+                                    resolvers: benchmark.data.recommended.join(', '),
+                                  })}
+                                />
+                              )
+                            )}
+                            <Text type="secondary">
+                              {t('pages.optimize.benchmarkDnsDomains')}{' '}
+                              <bdi>{benchmark.data.domains.join(', ')}</bdi>
+                            </Text>
+                            <Table<DNSBenchmarkResolver>
+                              size="small"
+                              rowKey="resolver"
+                              pagination={false}
+                              scroll={{ x: 460 }}
+                              dataSource={benchmark.data.results}
+                              columns={[
+                                {
+                                  title: t('pages.optimize.benchmarkDnsServer'),
+                                  dataIndex: 'resolver',
+                                  render: (resolver: string) => <bdi>{resolver}</bdi>,
+                                },
+                                {
+                                  title: t('pages.optimize.benchmarkDnsCoverage'),
+                                  render: (_, entry) => (
+                                    <Space orientation="vertical" size={0}>
+                                      <bdi>
+                                        {entry.resolved.length}/{benchmark.data?.domains.length}
+                                      </bdi>
+                                      {entry.resolved.length > 0 && (
+                                        <Text type="secondary">
+                                          <bdi>{entry.resolved.join(', ')}</bdi>
+                                        </Text>
+                                      )}
+                                    </Space>
+                                  ),
+                                },
+                                {
+                                  title: t('pages.optimize.benchmarkDnsLatency'),
+                                  render: (_, entry) =>
+                                    entry.averageMs == null
+                                      ? '—'
+                                      : t('pages.optimize.benchmarkDnsMs', {
+                                          ms: new Intl.NumberFormat(i18n.resolvedLanguage, {
+                                            maximumFractionDigits: 1,
+                                          }).format(entry.averageMs),
+                                        }),
+                                },
+                              ]}
+                            />
+                          </Space>
                         )}
                         <Checkbox checked={bbr} onChange={(e) => setBbr(e.target.checked)}>
                           {t('pages.optimize.bbrOption')}
@@ -208,15 +316,17 @@ export default function OptimizePage() {
                         <Space>
                           <Button
                             type="primary"
-                            loading={busy === 'apply'}
-                            onClick={() => void runApply()}
+                            disabled={busy}
+                            loading={apply.isPending}
+                            onClick={runApply}
                           >
                             {t('pages.optimize.apply')}
                           </Button>
                           <Button
                             danger
-                            loading={busy === 'revert'}
-                            onClick={() => void runRevert()}
+                            disabled={busy}
+                            loading={revert.isPending}
+                            onClick={runRevert}
                           >
                             {t('pages.optimize.revert')}
                           </Button>

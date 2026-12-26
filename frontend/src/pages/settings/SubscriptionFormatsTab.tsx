@@ -18,6 +18,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { catTabLabel } from './catTabLabel';
 import { sanitizePath, normalizePath } from './uriPath';
 import { remoteSourceBadge } from './subscriptionShared';
+import { ROUTING_DOMAIN_STRATEGIES } from '@/pages/xray/basics/constants';
 import SubJsonFinalMaskForm from './SubJsonFinalMaskForm';
 import './SubscriptionFormatsTab.css';
 
@@ -203,6 +204,17 @@ export default function SubscriptionFormatsTab({
                   </SettingListItem>
                   <SettingListItem
                     paddings="small"
+                    title={t('pages.settings.subJsonIncludeSidecars')}
+                    description={t('pages.settings.subJsonIncludeSidecarsDesc')}
+                  >
+                    <Switch
+                      aria-label={t('pages.settings.subJsonIncludeSidecars')}
+                      checked={allSetting.subJsonIncludeSidecars}
+                      onChange={(v) => updateSetting({ subJsonIncludeSidecars: v })}
+                    />
+                  </SettingListItem>
+                  <SettingListItem
+                    paddings="small"
                     title={t('pages.settings.subJsonAlwaysArray')}
                     description={t('pages.settings.subJsonAlwaysArrayDesc')}
                   >
@@ -247,6 +259,20 @@ export default function SubscriptionFormatsTab({
                   </SettingListItem>
                   <SettingListItem
                     paddings="small"
+                    title={t('pages.settings.subJsonDomainStrategy')}
+                    description={t('pages.settings.subJsonDomainStrategyDesc')}
+                  >
+                    <Select
+                      id="sub-json-domain-strategy"
+                      value={allSetting.subJsonDomainStrategy || 'AsIs'}
+                      disabled={allSetting.subJsonRoutingRules.trim() !== ''}
+                      style={{ width: '100%' }}
+                      onChange={(v) => updateSetting({ subJsonDomainStrategy: v })}
+                      options={ROUTING_DOMAIN_STRATEGIES.map((s) => ({ value: s, label: s }))}
+                    />
+                  </SettingListItem>
+                  <SettingListItem
+                    paddings="small"
                     title={t('pages.settings.subJsonDns')}
                     description={t('pages.settings.subJsonDnsDesc')}
                   >
@@ -257,51 +283,6 @@ export default function SubscriptionFormatsTab({
                       autoSize={{ minRows: 2, maxRows: 6 }}
                     />
                   </SettingListItem>
-                </Card>
-              )}
-              {allSetting.subThroneEnable && (
-                <Card
-                  size="small"
-                  className="subscription-format-card"
-                  title={
-                    <span className="subscription-format-card-title">
-                      <SendOutlined aria-hidden />
-                      {t('pages.settings.subThroneEnableTitle')}
-                    </span>
-                  }
-                >
-                  <SettingListItem
-                    paddings="small"
-                    title={<>qThrone {t('pages.settings.subPath')}</>}
-                    description={t('pages.settings.subPathDesc')}
-                  >
-                    <Input
-                      value={allSetting.subThronePath}
-                      placeholder="/throne/"
-                      onChange={(e) =>
-                        updateSetting({ subThronePath: sanitizePath(e.target.value) })
-                      }
-                      onBlur={() =>
-                        updateSetting({ subThronePath: normalizePath(allSetting.subThronePath) })
-                      }
-                    />
-                  </SettingListItem>
-                  <SettingListItem
-                    paddings="small"
-                    title={<>qThrone {t('pages.settings.subURI')}</>}
-                    description={t('pages.settings.subURIDesc')}
-                  >
-                    <Input
-                      value={allSetting.subThroneURI}
-                      placeholder="(http|https)://domain[:port]/path/"
-                      onChange={(e) => updateSetting({ subThroneURI: e.target.value })}
-                    />
-                  </SettingListItem>
-                  <SettingListItem
-                    paddings="small"
-                    title={t('pages.settings.subThroneHintTitle')}
-                    description={t('pages.settings.subThroneHintDesc')}
-                  />
                 </Card>
               )}
               {allSetting.subClashEnable && (

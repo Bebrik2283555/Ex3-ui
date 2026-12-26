@@ -10,9 +10,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/sqlite"
 )
 
 // TestCopyAllModelsIntoSQLite exercises the same AutoMigrate + copyTable
@@ -139,7 +140,6 @@ func closeGorm(db *gorm.DB) {
 }
 
 func TestRestoreSQLiteWritesNoFileOutsideDestination(t *testing.T) {
-	t.Skip("Skipped because pure go sqlite driver (glebarez) does not support SetLimit for ATTACH")
 	cases := []struct {
 		name      string
 		statement string

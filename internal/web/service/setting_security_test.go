@@ -17,11 +17,10 @@ func TestResetSettingsRegeneratesSubscriptionPaths(t *testing.T) {
 	setupSettingTestDB(t)
 	s := &SettingService{}
 	for key, value := range map[string]string{
-		"subPath":       "/sub/",
-		"subJsonPath":   "/json/",
-		"subClashPath":  "/clash/",
-		"subThronePath": "/throne/",
-		"webPort":       "8443",
+		"subPath":      "/sub/",
+		"subJsonPath":  "/json/",
+		"subClashPath": "/clash/",
+		"webPort":      "8443",
 	} {
 		if err := s.saveSetting(key, value); err != nil {
 			t.Fatalf("save %s: %v", key, err)
@@ -35,7 +34,7 @@ func TestResetSettingsRegeneratesSubscriptionPaths(t *testing.T) {
 	pathPattern := regexp.MustCompile(`^/[0-9a-z]{16}/$`)
 	paths := map[string]string{}
 	seen := map[string]string{}
-	for _, key := range []string{"subPath", "subJsonPath", "subClashPath", "subThronePath"} {
+	for _, key := range []string{"subPath", "subJsonPath", "subClashPath"} {
 		value, err := s.getString(key)
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)

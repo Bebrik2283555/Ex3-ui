@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Input, Select, Switch } from 'antd';
+import { Input, InputNumber, Select, Switch } from 'antd';
 
 import { FormField } from '@/components/form/rhf';
 import AccountsList from './accounts-list';
@@ -22,9 +22,12 @@ export default function MixedFields({ mixedUdpOn }: { mixedUdpOn: boolean }) {
       </FormField>
       {mixedUdpOn && (
         <FormField name={['settings', 'ip']} label="UDP IP">
-          <Input />
+          <Input placeholder={t('pages.xray.outboundForm.optional')} />
         </FormField>
       )}
+      <FormField name={['settings', 'userLevel']} label={t('pages.xray.tun.userLevel')}>
+        <InputNumber min={0} placeholder="0" />
+      </FormField>
     </>
   );
 }

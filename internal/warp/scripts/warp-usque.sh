@@ -303,10 +303,10 @@ BREAKOUT=$(printf '%s\n' $BREAKOUT | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' 
 # Реальный IPv4-шлюз, чтобы трафик до WARP не ушёл в туннель (петля).
 gw=$(ip -4 route show default | awk '/default/{print $3; exit}')
 if [ -n "$gw" ]; then
-  : > /run/warp-breakout-ips
+  # Reconnects can run up.sh several times before ExecStopPost runs down.sh.
   for ip in $BREAKOUT; do
-    ip route replace "$ip"/32 via "$gw" 2>/dev/null || true
-    echo "$ip" >> /run/warp-breakout-ips
+    ip route replace "$ip"/32 via "$gw" 2>/dev/null || continue
+    grep -qxF "$ip" /run/warp-breakout-ips 2>/dev/null || echo "$ip" >> /run/warp-breakout-ips
   done
 fi
 
@@ -810,7 +810,7 @@ ensure_breakout_route() {
   local target_ip="$1" gw
   gw=$(ip -4 route show default | awk '/default/{print $3; exit}')
   if [ -n "$gw" ] && [ -n "$target_ip" ]; then
-    ip route replace "$target_ip"/32 via "$gw" 2>/dev/null || true
+    ip route replace "$target_ip"/32 via "$gw" 2>/dev/null || return 0
     grep -qxF "$target_ip" /run/warp-breakout-ips 2>/dev/null || echo "$target_ip" >> /run/warp-breakout-ips
   fi
 }

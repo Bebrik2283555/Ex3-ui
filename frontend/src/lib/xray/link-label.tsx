@@ -32,6 +32,7 @@ const PROTOCOL_LABELS: Record<string, string> = {
   csqtt: 'CSQTT',
   qwdtt: 'qWDTT',
   olcrtc: 'olcRTC',
+  masque: 'MASQUE',
 };
 
 const PROTOCOL_COLORS: Record<string, string> = {
@@ -45,6 +46,7 @@ const PROTOCOL_COLORS: Record<string, string> = {
   MTProto: 'blue',
   AmneziaWG: 'yellow',
   TUIC: 'orange',
+  MASQUE: 'red',
   CSQTT: 'lime',
   qWDTT: 'cyan',
   olcRTC: 'purple',
@@ -52,6 +54,7 @@ const PROTOCOL_COLORS: Record<string, string> = {
 
 const OLCRTC_PROVIDER_LABELS: Record<string, string> = {
   vkcalls: 'VKCalls',
+  vkteams: 'VK Teams',
   telemost: 'Telemost',
   salutejazz: 'SaluteJazz',
   max: 'Max',
@@ -196,6 +199,7 @@ export function parseLinkParts(link: string): LinkParts | null {
           url.searchParams.get('name')?.trim() || decodeComponentSafe(url.hash.replace(/^#/, ''));
       } else {
         network = (url.searchParams.get('type') ?? '').toUpperCase();
+        if (scheme === 'masque') network = url.searchParams.get('alpn') === 'h2' ? 'H2' : 'H3';
         security = url.searchParams.get('security') ?? '';
         /* tg://proxy links (mtproto) carry the port in a `port` query param, not
            the URL authority, so fall back to it when there is no authority port. */

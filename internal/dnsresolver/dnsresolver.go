@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	defaultDnsServer     = "https://dns.comss.one/dns-query"
+	defaultDnsServer     = "https://dns.malw.link/dns-query"
 	defaultIntervalHours = 12
 	hostsFilePath        = "/etc/hosts"
 
@@ -99,6 +99,7 @@ func hasLegacyDefaults(domains []string) bool {
 type Settings struct {
 	Enabled       bool     `json:"enabled"`
 	DnsServer     string   `json:"dnsServer"`
+	DnsServers    []string `json:"dnsServers,omitempty"`
 	IntervalHours int      `json:"intervalHours"`
 	Domains       []string `json:"domains"`
 }
@@ -114,6 +115,7 @@ type DnsTestResult struct {
 
 // ResolvedEntry represents one resolved domain-to-IP mapping.
 type ResolvedEntry struct {
+	Server    string `json:"server,omitempty"`
 	Domain    string `json:"domain"`
 	IP        string `json:"ip"`
 	Status    string `json:"status"`
@@ -124,19 +126,23 @@ type ResolvedEntry struct {
 
 // Status represents the runtime status and current entries of DNS resolver.
 type Status struct {
-	Enabled        bool            `json:"enabled"`
-	DnsServer      string          `json:"dnsServer"`
-	IntervalHours  int             `json:"intervalHours"`
-	Domains        []string        `json:"domains"`
-	DefaultDomains []string        `json:"defaultDomains"`
-	Running        bool            `json:"running"`
-	LastRun        string          `json:"lastRun"`
-	LastResult     string          `json:"lastResult"`
-	LastError      string          `json:"lastError"`
-	Entries        []ResolvedEntry `json:"entries"`
+	DnsServers     []string            `json:"dnsServers"`
+	Presets        map[string][]string `json:"presets"`
+	Scores         []ServerScore       `json:"scores"`
+	Enabled        bool                `json:"enabled"`
+	DnsServer      string              `json:"dnsServer"`
+	IntervalHours  int                 `json:"intervalHours"`
+	Domains        []string            `json:"domains"`
+	DefaultDomains []string            `json:"defaultDomains"`
+	Running        bool                `json:"running"`
+	LastRun        string              `json:"lastRun"`
+	LastResult     string              `json:"lastResult"`
+	LastError      string              `json:"lastError"`
+	Entries        []ResolvedEntry     `json:"entries"`
 }
 
 type persistedState struct {
+	Scores     []ServerScore   `json:"scores"`
 	Settings   Settings        `json:"settings"`
 	LastRun    string          `json:"lastRun"`
 	LastResult string          `json:"lastResult"`
@@ -152,6 +158,8 @@ var (
 	lastResult     string
 	lastError      string
 	currentEntries []ResolvedEntry
+	currentScores  []ServerScore
+	revision       uint64
 	onCronUpdate   func(intervalHours int, enabled bool)
 )
 
@@ -211,6 +219,7 @@ func configPath() string {
 
 func init() {
 	settings = Settings{
+		DnsServers:    slices.Clone(presets["doh"]),
 		Enabled:       false,
 		DnsServer:     defaultDnsServer,
 		IntervalHours: defaultIntervalHours,
@@ -242,10 +251,12 @@ func loadState() {
 	lastResult = state.LastResult
 	lastError = state.LastError
 	currentEntries = state.Entries
+	currentScores = state.Scores
 }
 
 func saveState() {
 	state := persistedState{
+		Scores:     currentScores,
 		Settings:   settings,
 		LastRun:    lastRun,
 		LastResult: lastResult,
@@ -264,6 +275,9 @@ func GetStatus() Status {
 	mu.Lock()
 	defer mu.Unlock()
 	return Status{
+		DnsServers:     slices.Clone(settings.DnsServers),
+		Presets:        presets,
+		Scores:         slices.Clone(currentScores),
 		Enabled:        settings.Enabled,
 		DnsServer:      settings.DnsServer,
 		IntervalHours:  settings.IntervalHours,
@@ -282,6 +296,7 @@ func GetSettings() Settings {
 	mu.Lock()
 	defer mu.Unlock()
 	return Settings{
+		DnsServers:    slices.Clone(settings.DnsServers),
 		Enabled:       settings.Enabled,
 		DnsServer:     settings.DnsServer,
 		IntervalHours: settings.IntervalHours,
@@ -291,15 +306,19 @@ func GetSettings() Settings {
 
 // SaveSettings updates configuration and updates scheduled cron job.
 func SaveSettings(newSettings Settings) error {
-	for _, d := range newSettings.Domains {
-		d = strings.TrimSpace(d)
-		if d != "" && !strings.HasPrefix(d, "#") {
-			if err := validateDomain(d); err != nil {
-				return err
-			}
-		}
+	domains, err := cleanDomains(newSettings.Domains)
+	if err != nil {
+		return err
 	}
-
+	newSettings.Domains = domains
+	if newSettings.DnsServers != nil {
+		servers, err := normalizeServers(newSettings.DnsServers)
+		if err != nil {
+			return err
+		}
+		newSettings.DnsServers = servers
+		newSettings.DnsServer = servers[0]
+	}
 	mu.Lock()
 	if newSettings.DnsServer == "" {
 		newSettings.DnsServer = defaultDnsServer
@@ -309,9 +328,8 @@ func SaveSettings(newSettings Settings) error {
 	} else if newSettings.IntervalHours > 168 {
 		newSettings.IntervalHours = 168
 	}
-	if len(newSettings.Domains) == 0 {
-		newSettings.Domains = append([]string{}, defaultDomains...)
-	}
+	revision++
+	currentScores = nil
 	settings = newSettings
 	saveState()
 	hook := onCronUpdate
@@ -334,23 +352,35 @@ func SaveSettings(newSettings Settings) error {
 	return nil
 }
 
+func cleanDomains(domains []string) ([]string, error) {
+	cleaned := make([]string, 0, len(domains))
+	seen := make(map[string]bool, len(domains))
+	for _, d := range domains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" || strings.HasPrefix(d, "#") || seen[d] {
+			continue
+		}
+		if err := validateDomain(d); err != nil {
+			return nil, err
+		}
+		seen[d] = true
+		cleaned = append(cleaned, d)
+	}
+	if len(cleaned) == 0 {
+		return GetDefaultDomains(), nil
+	}
+	return cleaned, nil
+}
+
 // SaveDomains updates only the domain list.
 func SaveDomains(domains []string) error {
-	cleaned := make([]string, 0, len(domains))
-	for _, d := range domains {
-		d = strings.TrimSpace(d)
-		if d != "" && !strings.HasPrefix(d, "#") {
-			if err := validateDomain(d); err != nil {
-				return err
-			}
-			cleaned = append(cleaned, d)
-		}
+	cleaned, err := cleanDomains(domains)
+	if err != nil {
+		return err
 	}
-
 	mu.Lock()
-	if len(cleaned) == 0 {
-		cleaned = append([]string{}, defaultDomains...)
-	}
+	revision++
+	currentScores = nil
 	settings.Domains = cleaned
 	saveState()
 	enabled := settings.Enabled
@@ -372,14 +402,25 @@ func Resolve(ctx context.Context) error {
 		return fmt.Errorf("resolution already in progress")
 	}
 	running = true
-	dnsSrv := settings.DnsServer
+	generation := revision
+	servers := slices.Clone(settings.DnsServers)
+	lookup := verifiedLookup
+	legacy := len(servers) == 0
+	if legacy {
+		servers = []string{settings.DnsServer}
+		lookup = resolveBest
+	}
 	domainList := append([]string{}, settings.Domains...)
 	mu.Unlock()
 
 	defer func() {
 		mu.Lock()
 		running = false
+		repeat := revision != generation && settings.Enabled
 		mu.Unlock()
+		if repeat {
+			go func() { _ = Resolve(context.Background()) }()
+		}
 	}()
 
 	// Hard timeout on the overall resolution process so it never hangs indefinitely.
@@ -387,41 +428,17 @@ func Resolve(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	logger.Infof("SmartDNS: resolving %d domains via %s", len(domainList), dnsSrv)
-
-	type queryResult struct {
-		index  int
-		domain string
-		probe  probe
-		err    error
-	}
-
-	results := make([]queryResult, len(domainList))
-	sem := make(chan struct{}, 3) // bound concurrency to avoid burst-throttling SNI proxies
-	var wg sync.WaitGroup
-
-	for i, d := range domainList {
-		domain := strings.TrimSpace(d)
-		if domain == "" {
-			continue
-		}
-		wg.Add(1)
-		go func(idx int, dom string) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				results[idx] = queryResult{index: idx, domain: dom, err: ctx.Err()}
-				return
+	logger.Infof("SmartDNS: resolving %d domains via %d servers", len(domainList), len(servers))
+	results, scores := compare(ctx, servers, domainList, lookup)
+	if legacy {
+		// Legacy lookups can use a fallback, so these are not independent scores.
+		scores = nil
+		for i, r := range results {
+			if r.probe.source != "" {
+				results[i].server = r.probe.source
 			}
-
-			p, err := resolveBest(ctx, dnsSrv, dom)
-			results[idx] = queryResult{index: idx, domain: dom, probe: p, err: err}
-		}(i, domain)
+		}
 	}
-
-	wg.Wait()
 
 	mu.Lock()
 	previous := make(map[string]ResolvedEntry, len(currentEntries))
@@ -451,6 +468,7 @@ func Resolve(ctx context.Context) error {
 				entries = append(entries, ResolvedEntry{
 					Domain:    dom,
 					IP:        old.IP,
+					Server:    old.Server,
 					Status:    "STALE",
 					Region:    old.Region,
 					LatencyMs: old.LatencyMs,
@@ -470,6 +488,7 @@ func Resolve(ctx context.Context) error {
 		entries = append(entries, ResolvedEntry{
 			Domain:    dom,
 			IP:        res.probe.IP,
+			Server:    res.server,
 			Status:    "OK",
 			Region:    res.probe.Region,
 			LatencyMs: res.probe.Latency.Milliseconds(),
@@ -493,12 +512,16 @@ func Resolve(ctx context.Context) error {
 	}
 
 	mu.Lock()
+	defer mu.Unlock()
+	if revision != generation {
+		return fmt.Errorf("SmartDNS settings changed during resolution")
+	}
+	currentScores = scores
 	lastRun = nowStr
 	lastResult = resultStr
 	lastError = errStr
 	currentEntries = entries
 	saveState()
-	mu.Unlock()
 
 	// Write to /etc/hosts only when resolved IP mappings changed.
 	changed, err := updateHostsBlock(entries)
@@ -562,19 +585,25 @@ func resolveOne(ctx context.Context, server, domain string) (string, error) {
 // geo-unblock proxies behind the same name differ in health and region, so the
 // caller needs the whole set to pick a working address.
 func resolveAll(ctx context.Context, server, domain string) ([]string, error) {
-	if strings.HasPrefix(server, "https://") || strings.HasPrefix(server, "http://") {
-		return resolveDoH(ctx, server, domain)
+	raw, err := exchange(ctx, server, buildDnsQuery(domain))
+	if err != nil {
+		return nil, err
 	}
-	return resolveUDP(ctx, server, domain)
+	return extractIPs(raw)
 }
 
-func resolveDoH(ctx context.Context, endpoint, domain string) ([]string, error) {
-	reqMsg := buildDnsQuery(domain)
-	raw, err := reqMsg.Pack()
+func exchange(ctx context.Context, server string, query dnsmessage.Message) ([]byte, error) {
+	raw, err := query.Pack()
 	if err != nil {
 		return nil, fmt.Errorf("pack dns query: %w", err)
 	}
+	if strings.HasPrefix(server, "https://") || strings.HasPrefix(server, "http://") {
+		return exchangeDoH(ctx, server, raw)
+	}
+	return exchangeUDP(ctx, server, raw)
+}
 
+func exchangeDoH(ctx context.Context, endpoint string, raw []byte) ([]byte, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("create doh request: %w", err)
@@ -592,24 +621,13 @@ func resolveDoH(ctx context.Context, endpoint, domain string) ([]string, error) 
 		return nil, fmt.Errorf("doh status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if err != nil {
-		return nil, fmt.Errorf("read doh response: %w", err)
-	}
-
-	return extractIPs(body)
+	return io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 }
 
-func resolveUDP(ctx context.Context, server, domain string) ([]string, error) {
+func exchangeUDP(ctx context.Context, server string, raw []byte) ([]byte, error) {
 	target := server
-	if !strings.Contains(target, ":") {
+	if ip := net.ParseIP(target); ip != nil || !strings.Contains(target, ":") {
 		target = net.JoinHostPort(target, "53")
-	}
-
-	reqMsg := buildDnsQuery(domain)
-	raw, err := reqMsg.Pack()
-	if err != nil {
-		return nil, fmt.Errorf("pack dns query: %w", err)
 	}
 
 	d := net.Dialer{Timeout: 2500 * time.Millisecond}
@@ -630,7 +648,7 @@ func resolveUDP(ctx context.Context, server, domain string) ([]string, error) {
 		return nil, fmt.Errorf("udp read: %w", err)
 	}
 
-	return extractIPs(buf[:n])
+	return buf[:n], nil
 }
 
 func buildDnsQuery(domain string) dnsmessage.Message {

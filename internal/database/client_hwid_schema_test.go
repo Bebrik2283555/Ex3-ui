@@ -9,9 +9,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
 	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/sqlite"
 )
 
 func assertClientHwidSchema(t *testing.T, db *gorm.DB) {
@@ -101,5 +102,58 @@ func TestClientHwidBanMigrationPreservesDevices(t *testing.T) {
 	}
 	if err := db.First(&device, device.Id).Error; err != nil || !device.Blocked {
 		t.Fatalf("repeated migration cleared ban: %+v, %v", device, err)
+	}
+}
+
+// A database from before #7660 still carries both unused indexes; reopening it must drop them
+// and leave sub_id reads on the unique (sub_id, hwid_hash) index.
+func TestUpgradeDropsUnusedClientHwidIndexes(t *testing.T) {
+	dbDir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dbDir)
+	path := filepath.Join(dbDir, "x-ui.db")
+	if err := InitDB(path); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = CloseDB() })
+
+	legacy := map[string]string{
+		"idx_client_hwids_last_seen": "last_seen",
+		"idx_client_hwids_sub_id":    "sub_id",
+	}
+	for name, col := range legacy {
+		if err := db.Exec(`CREATE INDEX IF NOT EXISTS "` + name + `" ON client_hwids (` + col + `)`).Error; err != nil {
+			t.Fatalf("create legacy %s: %v", name, err)
+		}
+	}
+	if err := CloseDB(); err != nil {
+		t.Fatalf("close before upgrade: %v", err)
+	}
+	if err := InitDB(path); err != nil {
+		t.Fatalf("reopen as upgrade: %v", err)
+	}
+
+	for name := range legacy {
+		if db.Migrator().HasIndex(&model.ClientHwid{}, name) {
+			t.Fatalf("%s still present after upgrade", name)
+		}
+	}
+	assertClientHwidSchema(t, GetDB())
+
+	if IsPostgres() {
+		return
+	}
+	var plan []struct{ Detail string }
+	q := "EXPLAIN QUERY PLAN SELECT * FROM client_hwids WHERE sub_id = 'x' ORDER BY last_seen DESC"
+	if err := db.Raw(q).Scan(&plan).Error; err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	used := false
+	for _, r := range plan {
+		if strings.Contains(r.Detail, "idx_client_hwids_sub_hash") {
+			used = true
+		}
+	}
+	if !used {
+		t.Fatalf("sub_id lookup does not use idx_client_hwids_sub_hash: %+v", plan)
 	}
 }

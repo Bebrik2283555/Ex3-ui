@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -17,10 +18,12 @@ type managed struct {
 }
 
 type Manager struct {
-	mu             sync.Mutex
-	servers        map[int]*managed
-	lastStartErr   map[int]string
-	pendingTraffic map[string]ClientTrafficDelta
+	credentialEpoch atomic.Uint64
+	credentialMu    sync.Mutex
+	mu              sync.Mutex
+	servers         map[int]*managed
+	lastStartErr    map[int]string
+	pendingTraffic  map[string]ClientTrafficDelta
 }
 
 var (
@@ -39,6 +42,9 @@ func GetManager() *Manager {
 	return managerInstance
 }
 
+// CredentialEpoch changes around each credential inventory mutation.
+func (m *Manager) CredentialEpoch() uint64 { return m.credentialEpoch.Load() }
+
 func (m *Manager) HasRunning() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -50,7 +56,23 @@ func (m *Manager) HasRunning() bool {
 	return false
 }
 
+// HasClient checks the live authentication registries, including runtime-only users.
+func (m *Manager) HasClient(email string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, mg := range m.servers {
+		if mg.server != nil && mg.server.IsRunning() && mg.server.users.hasClient(email) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) Ensure(inst Instance) error {
+	m.credentialMu.Lock()
+	defer m.credentialMu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	// A structural change needs the old server closed before the new one can
 	// bind the same port, and Close must run outside m.mu. ensureLocked detaches
 	// the old server and reports it, so retry after the drain.
@@ -149,11 +171,10 @@ func (m *Manager) recordStartError(inst Instance, err error) {
 }
 
 func (m *Manager) startLocked(inst Instance) (*Server, error) {
-	relay := &SocksRelay{
-		Gate:      ManagedRelayGate(SOCKSPortForInbound(inst.Id)),
+	relay := &Relay{
+		Gate:      ManagedRelayGate(RelayPortForInbound(inst.Id)),
 		InboundID: inst.Id,
-		Addr:      fmt.Sprintf("127.0.0.1:%d", SOCKSPortForInbound(inst.Id)),
-		Password:  SocksPassword(),
+		Addr:      fmt.Sprintf("127.0.0.1:%d", RelayPortForInbound(inst.Id)),
 	}
 	server, err := NewServer(inst, relay)
 	if err != nil {
@@ -272,6 +293,10 @@ func (m *Manager) AddTestTraffic(id int, email string, up, down int64) bool {
 }
 
 func (m *Manager) Remove(id int) {
+	m.credentialMu.Lock()
+	defer m.credentialMu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.mu.Lock()
 	detached := m.removeLocked(id)
 	m.mu.Unlock()
@@ -289,6 +314,10 @@ func (m *Manager) removeLocked(id int) *managed {
 }
 
 func (m *Manager) Reconcile(desired []Instance) {
+	m.credentialMu.Lock()
+	defer m.credentialMu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.mu.Lock()
 
 	desiredMap := make(map[int]Instance, len(desired))
@@ -318,6 +347,10 @@ func (m *Manager) Reconcile(desired []Instance) {
 }
 
 func (m *Manager) StopAll() {
+	m.credentialMu.Lock()
+	defer m.credentialMu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.mu.Lock()
 	servers := m.servers
 	m.servers = make(map[int]*managed)

@@ -157,7 +157,10 @@ func (s *ServerService) collectNetworkTraffic(status, previous *Status) {
 	status.NetTraffic.Sent, status.NetTraffic.Recv = sample.sent, sample.recv
 	status.NetTraffic.PktSent, status.NetTraffic.PktRecv = sample.pktSent, sample.pktRecv
 	if previous != nil {
-		rates := networkTrafficRates(previous.networkTrafficSample, &sample, status.T.Sub(previous.T))
-		status.NetIO.Up, status.NetIO.Down, status.NetIO.PktUp, status.NetIO.PktDown = rates[0], rates[1], rates[2], rates[3]
+		if rates, ok := networkTrafficRates(previous.networkTrafficSample, &sample, status.T.Sub(previous.T)); ok {
+			status.NetIO.Up, status.NetIO.Down, status.NetIO.PktUp, status.NetIO.PktDown = rates[0], rates[1], rates[2], rates[3]
+			return
+		}
 	}
+	status.UnavailableMetrics = append(status.UnavailableMetrics, "netUp", "netDown", "pktUp", "pktDown")
 }

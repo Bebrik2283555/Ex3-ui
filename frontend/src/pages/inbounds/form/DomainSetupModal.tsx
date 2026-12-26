@@ -13,6 +13,8 @@ export const isIpv4 = (value: string) =>
   IPV4_RE.test(value) &&
   value.split('.').every((octet) => Number(octet) >= 0 && Number(octet) <= 255);
 
+export const isDomainName = (value: string) => DOMAIN_RE.test(value) && !/^[\d.]+$/.test(value);
+
 interface ResolveResult {
   domain: string;
   ips?: string[];
@@ -24,15 +26,22 @@ interface IssueResult {
   domain: string;
   certFile: string;
   keyFile: string;
+  reused?: boolean;
 }
 
 interface DomainSetupModalProps {
   open: boolean;
   onClose: () => void;
-  onDone: (ctx: TemplateContext) => void;
+  onDone: (ctx: TemplateContext, reused?: boolean) => void;
+  existingSite?: { domain: string; certFile?: string; keyFile?: string } | null;
 }
 
-export default function DomainSetupModal({ open, onClose, onDone }: DomainSetupModalProps) {
+export default function DomainSetupModal({
+  open,
+  onClose,
+  onDone,
+  existingSite,
+}: DomainSetupModalProps) {
   const { t } = useTranslation();
   const [domain, setDomain] = useState('');
   const [checking, setChecking] = useState(false);
@@ -42,7 +51,15 @@ export default function DomainSetupModal({ open, onClose, onDone }: DomainSetupM
 
   const trimmed = domain.trim();
   const isIp = isIpv4(trimmed);
-  const valid = isIp || (DOMAIN_RE.test(trimmed) && !isIpv4(trimmed));
+  const valid = isIp || isDomainName(trimmed);
+  const existingCertificate =
+    trimmed.toLowerCase() === existingSite?.domain && existingSite.certFile && existingSite.keyFile
+      ? {
+          domain: existingSite.domain,
+          certFile: existingSite.certFile,
+          keyFile: existingSite.keyFile,
+        }
+      : null;
 
   const checkDns = async () => {
     if (!valid || isIp) return;
@@ -70,6 +87,10 @@ export default function DomainSetupModal({ open, onClose, onDone }: DomainSetupM
     setIssuing(true);
     setIssueError('');
     try {
+      if (existingCertificate) {
+        onDone(existingCertificate, true);
+        return;
+      }
       if (isIp) {
         onDone({
           domain: trimmed,
@@ -87,7 +108,10 @@ export default function DomainSetupModal({ open, onClose, onDone }: DomainSetupM
         setIssueError(msg.msg || t('pages.inbounds.form.templateIssueFailed'));
         return;
       }
-      onDone({ domain: msg.obj.domain, certFile: msg.obj.certFile, keyFile: msg.obj.keyFile });
+      onDone(
+        { domain: msg.obj.domain, certFile: msg.obj.certFile, keyFile: msg.obj.keyFile },
+        msg.obj.reused,
+      );
     } finally {
       setIssuing(false);
     }
@@ -144,7 +168,7 @@ export default function DomainSetupModal({ open, onClose, onDone }: DomainSetupM
               )
             }
           />
-          {!isIp && (
+          {!isIp && !existingCertificate && (
             <Button
               type="primary"
               loading={checking}
@@ -186,16 +210,22 @@ export default function DomainSetupModal({ open, onClose, onDone }: DomainSetupM
 
         {issueError && <Alert type="error" showIcon message={issueError} />}
 
-        {(isIp || resolve) && (
-          <Button type="primary" block loading={issuing} disabled={!isIp && !dnsOk} onClick={issue}>
+        {(isIp || existingCertificate || resolve) && (
+          <Button
+            type="primary"
+            block
+            loading={issuing}
+            disabled={!isIp && !existingCertificate && !dnsOk}
+            onClick={issue}
+          >
             {issuing
               ? t('pages.inbounds.form.templateIssuing')
-              : isIp
+              : isIp || existingCertificate
                 ? t('pages.inbounds.form.templateUseCert')
                 : t('pages.inbounds.form.templateIssueCert')}
           </Button>
         )}
-        {!isIp && !resolve && (
+        {!isIp && !existingCertificate && !resolve && (
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {t('pages.inbounds.form.templateIssueNote')}
           </Typography.Text>

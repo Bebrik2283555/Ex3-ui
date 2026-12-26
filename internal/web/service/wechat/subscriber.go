@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -150,6 +152,50 @@ func (s *Subscriber) format(event eventbus.Event) (string, bool) {
 			return "", false
 		}
 		fields = append(fields, fmt.Sprintf("%s: %.2f%%; %s: %d%%", tr("usage"), data.Percent, tr("discord.fields.threshold"), threshold))
+	case eventbus.EventClientTrafficHigh:
+		data := eventData[eventbus.ClientTrafficData](event.Data)
+		if data == nil {
+			return "", false
+		}
+		title = tr("tgbot.messages.clientTrafficHigh",
+			"Limit=="+strconv.Itoa(data.LimitMB), "Minutes=="+strconv.Itoa(data.Minutes))
+		// The clients are the list itself, so the generic source line would repeat the first one.
+		fields = fields[:0]
+		for _, client := range data.Clients {
+			fields = append(fields, plain(client.Email)+" — "+common.FormatTraffic(client.Bytes))
+		}
+		if data.More > 0 {
+			fields = append(fields, tr("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)))
+		}
+	case eventbus.EventSubLeakDetected:
+		data := eventData[eventbus.SubLeakData](event.Data)
+		if data == nil {
+			return "", false
+		}
+		title = tr("tgbot.messages.subLeakDetected",
+			"Count=="+data.DistinctIPsLabel(),
+			"Limit=="+strconv.Itoa(data.LimitIPs),
+			"Hours=="+strconv.Itoa(data.WindowHours))
+		fields = fields[:0]
+		fields = append(fields, "Fingerprint: "+plain(eventbus.CleanSubLeakLabel(data.Fingerprint)))
+		if len(data.Emails) > 0 {
+			emails := make([]string, len(data.Emails))
+			for i, email := range data.Emails {
+				emails[i] = eventbus.CleanSubLeakLabel(email)
+			}
+			clientText := plain(strings.Join(emails, ", "))
+			if more := data.MoreEmailsLabel(); more != "" {
+				clientText += " (+" + more + ")"
+			}
+			fields = append(fields, tr("clients")+": "+clientText)
+		}
+		if len(data.SampleIPs) > 0 {
+			ips := make([]string, len(data.SampleIPs))
+			for i, ip := range data.SampleIPs {
+				ips[i] = eventbus.CleanSubLeakLabel(ip)
+			}
+			fields = append(fields, "IPs: "+plain(strings.Join(ips, ", ")))
+		}
 	case eventbus.EventLoginAttempt:
 		title = tr("discord.alerts.loginFailed")
 		if data := eventData[eventbus.LoginEventData](event.Data); data != nil {

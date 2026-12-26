@@ -43,6 +43,21 @@ describe('link-label parseLinkParts', () => {
     expect(parts && linkMetaText(parts)).toBe('mt-inbound:8443');
   });
 
+  // A masque link names its transport as type=masque, which would repeat the protocol
+  // tag; the one thing that varies is the HTTP version the client dials.
+  it('labels a masque link with the HTTP version it dials instead of a second MASQUE tag', () => {
+    const parts = parseLinkParts(
+      'masque://host.example.com:8443?type=masque&security=tls&alpn=h2#masque-inbound',
+    );
+    expect(parts).toEqual({
+      protocol: 'MASQUE',
+      network: 'H2',
+      security: 'TLS',
+      remark: 'masque-inbound',
+      port: '8443',
+    });
+  });
+
   // AmneziaWG's vpn:// links are base64url of a plain .conf text, not a
   // structured URL (see inbound-link.ts's genAmneziaWGLink) -- there's no
   // query string or #hash available, so the remark/port have to be read back
@@ -119,6 +134,14 @@ describe('link-label parseLinkParts', () => {
     expect(parts?.port).toBe('56000');
     expect(parts?.remark).toBe('🇷🇺ОБХОД2');
     expect(parts && linkMetaText(parts)).toBe('🇷🇺ОБХОД2:56000');
+  });
+
+  it('labels the VK Teams link exported for Rawline', () => {
+    const link =
+      'olcrtc://vkteams?vp8channel@https://calls.myteam.mail.ru/join/room_01#' +
+      'a'.repeat(64) +
+      '$Test';
+    expect(parseLinkParts(link)?.provider).toBe('VK Teams');
   });
 
   it('strips the crypto key prefix from olcrtc links and shows only protocol + provider tags', () => {

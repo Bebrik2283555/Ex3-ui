@@ -3,9 +3,10 @@ package database
 import (
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/sqlite"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )

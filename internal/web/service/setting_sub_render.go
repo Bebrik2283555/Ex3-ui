@@ -9,6 +9,8 @@ import (
 )
 
 type SubscriptionRenderSettings struct {
+	IncludeSidecars         bool
+	JsonIncludeSidecars     bool
 	HostSortMode            string
 	Datepicker              string
 	ShowIdentityOnAllLinks  bool
@@ -27,7 +29,7 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 	keys := []string{
 		"subHostSortMode", "datepicker", "subShowIdentityOnAllLinks", "subInfoNodeEnable",
 		"subExpiredTemplate", "subTrafficDepletedTemplate", "subCalendarExpireInclusive", "timeLocation",
-		"subDomain", "webDomain",
+		"subDomain", "webDomain", "subIncludeSidecars", "subJsonIncludeSidecars",
 	}
 	get := s.getString
 	var rows []model.Setting
@@ -56,6 +58,8 @@ func (s *SettingService) GetSubscriptionRenderSettings() SubscriptionRenderSetti
 		return enabled
 	}
 	var settings SubscriptionRenderSettings
+	settings.IncludeSidecars = getBool("subIncludeSidecars")
+	settings.JsonIncludeSidecars = getBool("subJsonIncludeSidecars")
 	settings.HostSortMode, _ = get("subHostSortMode")
 	settings.Datepicker, _ = get("datepicker")
 	settings.ShowIdentityOnAllLinks = getBool("subShowIdentityOnAllLinks")

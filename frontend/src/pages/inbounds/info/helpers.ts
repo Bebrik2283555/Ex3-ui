@@ -14,6 +14,7 @@ const LINK_PROTOCOLS: ReadonlySet<string> = new Set([
   Protocols.HYSTERIA,
   Protocols.MTPROTO,
   Protocols.TUIC,
+  Protocols.MASQUE,
 ]);
 
 const SIDECAR_PROTOCOLS: ReadonlySet<string> = new Set([

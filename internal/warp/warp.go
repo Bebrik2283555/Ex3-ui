@@ -541,51 +541,67 @@ func Uninstall() error {
 	rotating = false
 	mu.Unlock()
 
+	removeCronEntry("warp-watch.sh")
+	_ = run("systemctl", "stop", "warp-watch.timer", "warp-watch.service")
+	_ = run("systemctl", "disable", "warp-watch.timer")
 	_ = run("pkill", "-9", "-f", "warp-rotate.sh")
 	_ = run("pkill", "-9", "-f", "warp-watch.sh")
 
 	// Stop the tunnel before pkill so its disconnect hook can drop the rules;
 	// cleanupNetwork then removes anything the hook missed.
-	_ = run("systemctl", "stop", "warp-watch.timer")
-	_ = run("systemctl", "disable", "warp-watch.timer")
 	cleanupNetwork()
 	_ = run("pkill", "-9", "-f", "usque")
 
 	_ = run("systemctl", "disable", serviceName)
 	_ = os.Remove("/etc/systemd/system/" + serviceName)
-	_ = run("systemctl", "daemon-reload")
 	_ = os.Remove("/etc/systemd/system/warp-watch.timer")
 	_ = os.Remove("/etc/systemd/system/warp-watch.service")
+	_ = run("systemctl", "daemon-reload")
 	removeDirContents("/etc/usque")
-	_ = os.Remove(usqueBin)
-	_ = os.Remove(rotateBin)
-	_ = os.Remove(watchBin)
-	_ = os.Remove("/usr/local/bin/warp-run.sh")
-	_ = os.Remove("/usr/local/bin/warp-preflight.sh")
-	_ = os.Remove("/usr/local/bin/warp-api-host.sh")
-	_ = os.Remove("/etc/usque/transport")
-	_ = os.Remove("/run/warp-transport.last")
-	_ = os.Remove("/run/warp-endpoint.fail")
-	_ = os.Remove("/run/warp-fail-count")
-	_ = os.Remove("/run/warp-transport-fails")
-	_ = os.Remove("/run/warp-healthy")
-	_ = os.Remove("/run/warp-egress-ok")
-	_ = os.Remove("/run/warp-rotated")
-	_ = os.Remove("/run/warp-egress-tries")
-	_ = os.Remove("/run/warp-preflight.lock")
-	_ = os.Remove("/run/warp-usque.fifo")
-	_ = os.Remove("/run/warp-usque.pid")
-	_ = os.Remove("/run/warp-breakout-ips")
-	_ = os.Remove("/run/warp-ratelimit")
-	_ = os.Remove("/run/warp-watch.state")
-	_ = os.Remove("/run/warp-rotate.lock")
-	_ = os.Remove(rotateStamp)
-	_ = os.Remove("/run/warp-install.lock")
-	_ = os.Remove(watchLog)
-	_ = os.Remove(installLog)
-	removeCronEntry("warp-watch.sh")
+	removeWarpFiles("/")
 	cleanHostsFile()
 	return nil
+}
+
+func removeWarpFiles(root string) {
+	for _, name := range []string{
+		usqueBin,
+		rotateBin,
+		watchBin,
+		"/usr/local/bin/warp-run.sh",
+		"/usr/local/bin/warp-preflight.sh",
+		"/usr/local/bin/warp-api-host.sh",
+		"/usr/local/bin/warp-info.sh",
+		"/run/warp-tls.ok",
+		"/run/warp-tls.ok.tmp",
+		"/run/warp-transport.last",
+		"/run/warp-endpoint.fail",
+		"/run/warp-endpoint.fail.tmp",
+		"/run/warp-fail-count",
+		"/run/warp-transport-fails",
+		"/run/warp-healthy",
+		"/run/warp-egress-ok",
+		"/run/warp-rotated",
+		"/run/warp-reroll-fast",
+		"/run/warp-session.start",
+		"/run/warp-no-dc4",
+		"/run/warp-egress-tries",
+		"/run/warp-preflight.lock",
+		"/run/warp-usque.fifo",
+		"/run/warp-usque.pid",
+		"/run/warp-breakout-ips",
+		"/run/warp-ratelimit",
+		"/run/warp-watch.state",
+		"/run/warp-watch.lock",
+		"/run/warp-rotate.lock",
+		rotateStamp,
+		"/run/warp-install.lock",
+		watchLog,
+		watchLog + ".tmp",
+		installLog,
+	} {
+		_ = os.Remove(filepath.Join(root, name))
+	}
 }
 
 func removeCronEntry(needle string) {

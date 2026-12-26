@@ -94,6 +94,26 @@ func TestNewSUBControllerOptions(t *testing.T) {
 	}
 }
 
+func TestLegacySubscriptionAlias(t *testing.T) {
+	seedSubDB(t)
+	seedSubInbound(t, "s1", "vl", 4488, 2, `{"network":"tcp","security":"none"}`)
+	for _, path := range []string{"/old-link/", "", "/sub/", "/json/", "/:subid/"} {
+		engine := gin.New()
+		ctrl := NewSUBController(engine.Group("/"), WithSUBEncryption(false), WithSUBJsonEnabled(true),
+			func(c *subControllerConfig) { c.legacyPath = path })
+		t.Cleanup(ctrl.Close)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/old-link/s1", nil))
+		if path == "/old-link/" {
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "vless://") {
+				t.Fatalf("legacy subscription status %d", w.Code)
+			}
+		} else if w.Code != 404 {
+			t.Fatalf("unexpected legacy route for %q", path)
+		}
+	}
+}
+
 // A configured subscription path keeps its own format when it collides with a
 // hard-coded Clash alias, and the alias that does not collide still serves.
 func TestClashAliasesSkipConfiguredPathConflicts(t *testing.T) {
@@ -1024,10 +1044,52 @@ func TestSubs_SS2022UserinfoFollowsTheClient(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseLink: %v", err)
 			}
-			server := parsed.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+			server := parsed.Outbound["settings"].(map[string]any)
 			if server["password"] != srvKey+":"+cliKey {
 				t.Fatalf("password read back = %q, want %q", server["password"], srvKey+":"+cliKey)
 			}
 		})
+	}
+}
+
+func TestServeSubPageEscapesInlineScriptAndAssetAttributes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+
+	oldDistFS := distFS
+	SetDistFS(fstest.MapFS{
+		"dist/subpage.html": {Data: []byte(`<!doctype html><html><head><link rel="stylesheet" href="/assets/sub.css"><script type="module" src="/assets/sub.js"></script></head><body></body></html>`)},
+	})
+	t.Cleanup(func() { SetDistFS(oldDistFS) })
+
+	const hostileBase = `/a"</script><img/src=x>&/`
+	const wantJS = `window.X_UI_BASE_PATH="/a\"\u003c/script\u003e\u003cimg/src=x\u003e\u0026/"`
+	const wantEscAttr = `/a&#34;&lt;/script&gt;&lt;img/src=x&gt;&amp;/`
+
+	ctrl := newTestSUBController()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/sub/test-id", nil)
+
+	ctrl.serveSubPage(c, hostileBase, PageData{
+		SId:      "test-id",
+		BasePath: hostileBase,
+	})
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, wantJS) {
+		t.Fatalf("body missing escaped JS basePath %q:\n%s", wantJS, body)
+	}
+	if strings.Contains(body, `</script><img`) {
+		t.Fatalf("body contains unescaped </script> breakout:\n%s", body)
+	}
+	if !strings.Contains(body, `href="`+wantEscAttr+`assets/sub.css"`) {
+		t.Fatalf("body missing HTML-escaped href attribute:\n%s", body)
+	}
+	if !strings.Contains(body, `src="`+wantEscAttr+`assets/sub.js"`) {
+		t.Fatalf("body missing HTML-escaped src attribute:\n%s", body)
 	}
 }

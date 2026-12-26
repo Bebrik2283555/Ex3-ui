@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, useId } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AppstoreAddOutlined } from '@ant-design/icons';
+import {
+  AppstoreAddOutlined,
+  DeleteOutlined,
+  DisconnectOutlined,
+  GlobalOutlined,
+  LinkOutlined,
+} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   Alert,
@@ -17,9 +23,22 @@ import {
   Tabs,
   message,
 } from 'antd';
-import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
+import {
+  Controller,
+  FormProvider,
+  useForm,
+  useWatch,
+  type SubmitErrorHandler,
+} from 'react-hook-form';
 
-import { HttpUtil, NumberFormatter, RandomUtil, SizeFormatter, Wireguard } from '@/utils';
+import {
+  deriveWireguardPublicKey,
+  HttpUtil,
+  NumberFormatter,
+  RandomUtil,
+  SizeFormatter,
+  Wireguard,
+} from '@/utils';
 import type { RealityScanResult, RealityWatchEntry } from '@/generated/types';
 import {
   rawInboundToFormValues,
@@ -27,13 +46,14 @@ import {
   withoutClients,
 } from '@/lib/xray/inbound-form-adapter';
 import { createDefaultInboundSettings, defaultBridgeSniffing } from '@/lib/xray/inbound-defaults';
-import { generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
 import { composeInboundTag, isAutoInboundTag, type InboundTagInput } from '@/lib/xray/inbound-tag';
 import {
   canEnableReality,
   canEnableSniffing,
   canEnableStream,
   canEnableTls,
+  canEnableTlsFlow,
+  isProxyInbound,
   isSS2022,
 } from '@/lib/xray/protocol-capabilities';
 import {
@@ -44,7 +64,7 @@ import {
 } from '@/schemas/forms/inbound-form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { Protocols, TRAFFIC_RESETS } from '@/schemas/primitives';
-import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
+import { newSockoptSettings } from '@/schemas/protocols/stream/sockopt';
 import { HysteriaStreamSettingsSchema } from '@/schemas/protocols/stream/hysteria';
 import {
   createHysteriaTlsSettingsWithDefaultCert,
@@ -67,6 +87,7 @@ import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import './InboundFormModal.css';
 
 import { AdvancedAllEditor, AdvancedSliceEditor } from './advanced-editors';
+import InboundTagPreview from './InboundTagPreview';
 import { formatInboundIssue, formatInboundValidation } from './formatValidationError';
 import {
   AmneziawgFields,
@@ -99,22 +120,30 @@ import { useInboundFallbacks } from './useInboundFallbacks';
 import FallbacksCard from './FallbacksCard';
 import SniffingTab from './SniffingTab';
 import TemplatePickerModal from './TemplatePickerModal';
-import DomainSetupModal, { isIpv4 } from './DomainSetupModal';
+import DomainSetupModal, { isDomainName, isIpv4 } from './DomainSetupModal';
+import InboundSiteDialog, {
+  type InboundSiteAction,
+  type InboundSiteChange,
+} from './InboundSiteDialog';
 import {
   INBOUND_TEMPLATES,
   type InboundTemplate,
   type TemplateContext,
 } from '@/lib/xray/inbound-templates';
 
-import type { DBInbound } from '@/models/dbinbound';
+import { DBInbound, type DBInboundInit } from '@/models/dbinbound';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
+import type { InboundSiteStatus } from '@/api/queries/useInboundSiteStatus';
 
 const SIDECAR_PROTOCOLS: ReadonlySet<string> = new Set([
   Protocols.QWDTT,
   Protocols.OLCRTC,
   Protocols.CSQTT,
 ]);
-const PROTOCOL_OPTIONS = Object.values(Protocols).map((p) => ({ value: p, label: p }));
+const PROTOCOL_OPTIONS = Object.values(Protocols).map((p) => ({
+  value: p,
+  label: p,
+}));
 const SHARE_ADDR_STRATEGIES = ['node', 'listen', 'custom'] as const;
 const SHARE_ADDR_HOSTNAME_RE =
   /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
@@ -178,7 +207,10 @@ function firstRhfValidationIssue(
   const record = value as Record<string, unknown>;
   // `type` is what marks a react-hook-form leaf FieldError; anything else is a group.
   if ('type' in record) {
-    return { path, message: typeof record.message === 'string' ? record.message : '' };
+    return {
+      path,
+      message: typeof record.message === 'string' ? record.message : '',
+    };
   }
   for (const key of Object.keys(record)) {
     const issue = firstRhfValidationIssue(record[key], [...path, key]);
@@ -201,12 +233,13 @@ function tabForValidationPath(path: PropertyKey[]): string {
 interface InboundFormModalProps {
   open: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (siteChanged?: boolean) => void | Promise<void>;
   mode: 'add' | 'edit';
   dbInbound: DBInbound | null;
   dbInbounds: DBInbound[];
   availableNodes?: NodeRecord[];
   availableNodesFetched?: boolean;
+  siteStatus?: InboundSiteStatus | null;
 }
 
 function buildAddModeValues(): InboundFormValues {
@@ -260,17 +293,28 @@ export default function InboundFormModal({
   open,
   onClose,
   onSaved,
-  mode,
-  dbInbound,
+  mode: initialMode,
+  dbInbound: initialInbound,
   dbInbounds,
   availableNodes,
   availableNodesFetched = true,
+  siteStatus,
 }: InboundFormModalProps) {
+  // Creating a site also persists the inbound. Continue editing the server's
+  // loopback listener so the next save neither recreates it nor restores TLS.
+  const [createdInbound, setCreatedInbound] = useState<DBInbound | null>(null);
+  const dbInbound = initialMode === 'add' ? createdInbound : initialInbound;
+  const mode = dbInbound ? 'edit' : initialMode;
+  useEffect(() => {
+    if (!open || initialMode !== 'add') setCreatedInbound(null);
+  }, [open, initialMode]);
   const { t } = useTranslation();
   const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modal, modalContextHolder] = Modal.useModal();
-  const methods = useForm<InboundFormValues>({ defaultValues: buildAddModeValues() });
+  const methods = useForm<InboundFormValues>({
+    defaultValues: buildAddModeValues(),
+  });
   const setV = methods.setValue as unknown as (name: string, value: unknown) => void;
   const getV = methods.getValues as unknown as (name?: string) => unknown;
   const control = methods.control;
@@ -278,9 +322,11 @@ export default function InboundFormModal({
   const savedInboundId = useRef<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<RealityScanResult | null>(null);
+  const [formSession, setFormSession] = useState(0);
   const [activeTab, setActiveTab] = useState('basic');
   const [templateOpen, setTemplateOpen] = useState(false);
   const [domainTemplate, setDomainTemplate] = useState<InboundTemplate | null>(null);
+  const [siteDialog, setSiteDialog] = useState<InboundSiteAction | null>(null);
   const {
     fallbacks,
     hasStoredFallbacks,
@@ -314,7 +360,8 @@ export default function InboundFormModal({
   const mixedUdpOn = (useWatch({ control, name: 'settings.udp' }) ?? false) as boolean;
   const network = (useWatch({ control, name: 'streamSettings.network' }) ?? '') as string;
   const security = (useWatch({ control, name: 'streamSettings.security' }) ?? 'none') as string;
-  const streamEnabled = canEnableStream({ protocol });
+  const proxyInbound = isProxyInbound(protocol);
+  const streamEnabled = proxyInbound || canEnableStream({ protocol });
   const sniffingSupported = canEnableSniffing({ protocol });
   /*
    * Wireguard (always a UDP listener) and Tunnel (dokodemo-door) expose no
@@ -324,6 +371,7 @@ export default function InboundFormModal({
    * picker and the per-network sub-forms are hidden.
    */
   const hasSelectableTransport =
+    !proxyInbound &&
     protocol !== Protocols.HYSTERIA &&
     protocol !== Protocols.MASQUE &&
     protocol !== Protocols.WIREGUARD &&
@@ -334,6 +382,50 @@ export default function InboundFormModal({
   const wListen = (useWatch({ control, name: 'listen' }) ?? '') as string;
   const isUdsListen = wListen.startsWith('/') || wListen.startsWith('@');
   const wNodeId = useWatch({ control, name: 'nodeId' }) ?? null;
+  const watchedTls = useWatch({ control, name: 'streamSettings.tlsSettings' });
+  const watchedXhttp = useWatch({
+    control,
+    name: 'streamSettings.xhttpSettings',
+  });
+  const existingSiteDomain = siteStatus?.domain ?? '';
+  const binding =
+    mode === 'edit' && dbInbound && wNodeId === null
+      ? siteStatus?.bindings.find(({ id }) => id === dbInbound.id)
+      : undefined;
+  const legacySite =
+    mode === 'edit' && security === 'none' && ['127.0.0.1', '::1', 'localhost'].includes(wListen);
+  const candidateDomain = (
+    (!legacySite && watchedTls?.serverName?.trim()) ||
+    watchedXhttp?.host ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const hasSiteCertificate = watchedTls?.certificates?.some(
+    (cert) =>
+      cert.usage !== 'verify' &&
+      'certificateFile' in cert &&
+      !!cert.certificateFile?.trim() &&
+      !!cert.keyFile?.trim(),
+  );
+  const canAddSite =
+    !!siteStatus &&
+    wNodeId === null &&
+    protocol === Protocols.VLESS &&
+    network === 'xhttp' &&
+    (legacySite || (security === 'tls' && !watchedXhttp?.acceptProxyProtocol)) &&
+    isDomainName(candidateDomain) &&
+    (mode === 'edit' || !!hasSiteCertificate || existingSiteDomain === candidateDomain);
+  const blockedByOtherDomain =
+    canAddSite && !!existingSiteDomain && existingSiteDomain !== candidateDomain;
+  const siteAction = binding
+    ? 'detach'
+    : canAddSite && !blockedByOtherDomain
+      ? existingSiteDomain
+        ? 'attach'
+        : 'create'
+      : null;
+  const lastSiteBinding = siteStatus?.bindings.length === 1;
   const shareAddrStrategy = useWatch({ control, name: 'shareAddrStrategy' }) ?? 'node';
   const wTag = (useWatch({ control, name: 'tag' }) ?? '') as string;
   const wSsNetwork = useWatch({ control, name: 'settings.network' });
@@ -344,12 +436,17 @@ export default function InboundFormModal({
   const autoTagRef = useRef(true);
   const lastWrittenTagRef = useRef('');
   const realityWatchDraft = useRef<RealityWatchEntry | null>(null);
+  const editedInboundId = useRef<number | null>(null);
   const currentTagInput = (): InboundTagInput => ({
     port: typeof wPort === 'number' ? wPort : 0,
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     protocol,
     streamSettings: { network },
-    settings: { network: wSsNetwork, allowedNetwork: wTunnelNetwork, udp: mixedUdpOn },
+    settings: {
+      network: wSsNetwork,
+      allowedNetwork: wTunnelNetwork,
+      udp: mixedUdpOn,
+    },
   });
   const hasVlessDecryption =
     protocol === Protocols.VLESS && vlessDecryption !== '' && vlessDecryption !== 'none';
@@ -384,6 +481,8 @@ export default function InboundFormModal({
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     setScanResult,
     setScanning,
+    open,
+    sessionKey: formSession,
   });
 
   /*
@@ -453,16 +552,13 @@ export default function InboundFormModal({
 
   const toggleSockopt = (on: boolean) => {
     if (on) {
-      setV('streamSettings.sockopt', SockoptStreamSettingsSchema.parse({}));
+      setV('streamSettings.sockopt', newSockoptSettings());
     } else {
       setV('streamSettings.sockopt', undefined);
     }
   };
   const wgSecretKey = useWatch({ control, name: 'settings.secretKey' });
-  const wgPubKey =
-    typeof wgSecretKey === 'string' && wgSecretKey.length > 0
-      ? Wireguard.generateKeypair(wgSecretKey).publicKey
-      : '';
+  const wgPubKey = deriveWireguardPublicKey(wgSecretKey);
 
   const regenInboundWg = () => {
     const kp = Wireguard.generateKeypair();
@@ -476,11 +572,11 @@ export default function InboundFormModal({
   // persisted field the Go backend reads directly, so it must be kept in
   // sync even when the user free-types a new private key instead of using
   // the regenerate button.
-  const awgPrivateKey = useWatch({ control, name: 'settings.server.privateKey' });
-  const awgPubKey =
-    typeof awgPrivateKey === 'string' && awgPrivateKey.length > 0
-      ? Wireguard.generateKeypair(awgPrivateKey).publicKey
-      : '';
+  const awgPrivateKey = useWatch({
+    control,
+    name: 'settings.server.privateKey',
+  });
+  const awgPubKey = deriveWireguardPublicKey(awgPrivateKey);
 
   useEffect(() => {
     if (protocol === Protocols.AMNEZIAWG) {
@@ -493,15 +589,6 @@ export default function InboundFormModal({
     const kp = Wireguard.generateKeypair();
     setV('settings.server.privateKey', kp.privateKey);
     setV('settings.server.publicKey', kp.publicKey);
-  };
-
-  // Randomizes the AmneziaWG 3.1 obfuscation set client-side; the shared
-  // generator mirrors the Go backend's amneziawg.GenerateObfuscation31.
-  const regenInboundAwgObfuscation = () => {
-    const obf = generateAwgObfuscation();
-    for (const [field, value] of Object.entries(obf)) {
-      setV(`settings.server.${field}`, value);
-    }
   };
 
   const matchesVlessAuth = (
@@ -528,7 +615,12 @@ export default function InboundFormModal({
       const msg = await HttpUtil.get('/panel/api/server/getNewVlessEnc');
       if (!msg?.success) return;
       const obj = msg.obj as {
-        auths?: { decryption: string; encryption: string; label?: string; id?: string }[];
+        auths?: {
+          decryption: string;
+          encryption: string;
+          label?: string;
+          id?: string;
+        }[];
       };
       const block = (obj.auths || []).find((a) => matchesVlessAuth(a, authId));
       if (!block) return;
@@ -561,8 +653,12 @@ export default function InboundFormModal({
         ? withoutClients(rawInboundToFormValues(dbInbound))
         : buildAddModeValues();
     methods.reset(initial);
+    setFormSession((n) => n + 1);
     realityWatchDraft.current = null;
+    editedInboundId.current = mode === 'edit' && dbInbound ? dbInbound.id : null;
     savedInboundId.current = null;
+    setSiteDialog(null);
+    setScanning(false);
     setScanResult(null);
     setActiveTab('basic');
     const initialTag = (initial.tag ?? '') as string;
@@ -681,10 +777,20 @@ export default function InboundFormModal({
         });
       } else if (next === Protocols.WIREGUARD || next === Protocols.TUNNEL) {
         setV('streamSettings', { security: 'none' });
+      } else if (isProxyInbound(next)) {
+        setV('streamSettings', {
+          network: 'tcp',
+          security: 'none',
+          tcpSettings: {},
+        });
       } else {
         const current = getV('streamSettings') as { network?: string } | undefined;
         if (current?.network === 'hysteria' || current?.network === 'masque' || !current?.network) {
-          setV('streamSettings', { network: 'tcp', security: 'none', tcpSettings: {} });
+          setV('streamSettings', {
+            network: 'tcp',
+            security: 'none',
+            tcpSettings: {},
+          });
         }
       }
     });
@@ -692,12 +798,13 @@ export default function InboundFormModal({
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [mode, methods]);
 
-  const saveValues = async () => {
+  const saveValues = async (siteChange?: InboundSiteChange) => {
     // settings.fallbacks has no bound field; shouldUnregister=false keeps it from
     // the reset object. An edit sends no clients: the server keeps the stored ones.
     const values = methods.getValues() as InboundFormValues;
     const parsed = InboundFormSchema.safeParse(values);
     if (!parsed.success) {
+      setSiteDialog(null);
       const issues = parsed.error.issues;
       setActiveTab(tabForValidationPath(issues[0].path));
       messageApi.error(formatInboundValidation(issues, values, t));
@@ -723,23 +830,34 @@ export default function InboundFormModal({
       );
       return;
     }
+    if (
+      parsed.data.protocol === Protocols.SHADOWSOCKS &&
+      parsed.data.streamSettings?.security === 'reality' &&
+      parsed.data.settings?.network !== 'tcp'
+    ) {
+      setActiveTab('protocol');
+      messageApi.error(t('pages.inbounds.form.shadowsocksRealityTcpOnly'));
+      return;
+    }
     setSaving(true);
     try {
-      // Persist an explicit removal before the backend checks the new decryption setting.
-      if (!isFallbackHost && hasStoredFallbacks && dbInbound) {
-        if (!(await saveFallbacks(dbInbound.id))) {
-          messageApi.error(t('pages.inbounds.fallbacks.saveFailed'));
-          return;
-        }
-      }
       const existingId = mode === 'edit' ? dbInbound?.id : savedInboundId.current;
-      const payload = formValuesToWirePayload(parsed.data, { omitClients: !!existingId });
+      const payload = {
+        ...formValuesToWirePayload(parsed.data, { omitClients: !!existingId }),
+        ...siteChange,
+      };
+      const clearFallbacks = !isFallbackHost && hasStoredFallbacks;
       const url = existingId
         ? `/panel/api/inbounds/update/${existingId}`
         : '/panel/api/inbounds/add';
-      const msg = await HttpUtil.post(url, payload);
+      const msg =
+        existingId && clearFallbacks
+          ? await HttpUtil.post(url, payload, {
+              params: { clearFallbacks: true },
+            })
+          : await HttpUtil.post(url, payload);
       if (msg?.success) {
-        const obj = msg.obj as { id?: number; Id?: number } | null;
+        const obj = msg.obj as (DBInboundInit & { Id?: number }) | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
         if (isFallbackHost && masterId) {
           savedInboundId.current = masterId;
@@ -760,7 +878,14 @@ export default function InboundFormModal({
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        onSaved();
+        setSiteDialog(null);
+        if (siteChange && mode === 'add' && masterId && obj) {
+          setCreatedInbound(new DBInbound({ ...obj, id: masterId }));
+          await onSaved(true);
+          return;
+        }
+        if (siteChange) await onSaved(true);
+        else onSaved();
         onClose();
       }
     } finally {
@@ -772,19 +897,41 @@ export default function InboundFormModal({
    * Field errors render inline, but every tab is force-rendered, so an error on
    * a hidden tab looks like a dead Save button — jump to it and say what broke.
    */
-  const submit = methods.handleSubmit(saveValues, (errors) => {
+  const onInvalid: SubmitErrorHandler<InboundFormValues> = (errors) => {
+    setSiteDialog(null);
     const issue = firstRhfValidationIssue(errors);
     if (!issue) return;
     setActiveTab(tabForValidationPath(issue.path));
     messageApi.error(formatInboundIssue(issue, methods.getValues(), t));
-  });
+  };
+  const submit = methods.handleSubmit(() => saveValues(), onInvalid);
 
-  const title =
-    mode === 'edit' ? (
-      t('pages.inbounds.modifyInbound')
+  const siteIcon =
+    siteAction === 'detach' ? (
+      lastSiteBinding ? (
+        <DeleteOutlined aria-hidden />
+      ) : (
+        <DisconnectOutlined aria-hidden />
+      )
+    ) : siteAction === 'attach' ? (
+      <LinkOutlined aria-hidden />
     ) : (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <span>{t('pages.inbounds.addInbound')}</span>
+      <GlobalOutlined aria-hidden />
+    );
+  const title = (
+    <div
+      className="inbound-form-title"
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: 8,
+      }}
+    >
+      <span>
+        {t(mode === 'edit' ? 'pages.inbounds.modifyInbound' : 'pages.inbounds.addInbound')}
+      </span>
+      {mode === 'add' && (
         <Button
           type="primary"
           size="small"
@@ -793,8 +940,27 @@ export default function InboundFormModal({
         >
           {t('pages.inbounds.form.createFromTemplate')}
         </Button>
-      </div>
-    );
+      )}
+      {siteAction && (
+        <Button
+          type={siteAction === 'detach' ? 'default' : 'primary'}
+          icon={siteIcon}
+          size="small"
+          danger={siteAction === 'detach'}
+          disabled={saving}
+          onClick={() => setSiteDialog(siteAction)}
+        >
+          {siteAction === 'create'
+            ? t('pages.inbounds.form.site.create')
+            : siteAction === 'attach'
+              ? t('pages.inbounds.form.site.attach')
+              : lastSiteBinding
+                ? t('pages.inbounds.form.site.detachLast')
+                : t('pages.inbounds.form.site.detach')}
+        </Button>
+      )}
+    </div>
+  );
 
   const okText = mode === 'edit' ? t('pages.clients.submitEdit') : t('create');
 
@@ -831,6 +997,15 @@ export default function InboundFormModal({
       <FormField name="protocol" label={t('pages.inbounds.protocol')}>
         <Select id="protocol" disabled={mode === 'edit'} options={PROTOCOL_OPTIONS} />
       </FormField>
+
+      {open && mode === 'edit' && dbInbound && (
+        <>
+          <FormField name="tag" label={t('pages.inbounds.changeIdLabel')}>
+            <Input />
+          </FormField>
+          <InboundTagPreview inboundId={dbInbound.id} originalTag={dbInbound.tag} tag={wTag} />
+        </>
+      )}
 
       {!SIDECAR_PROTOCOLS.has(protocol) && (
         <FormField
@@ -948,7 +1123,9 @@ export default function InboundFormModal({
         <FormField
           name="trafficResetDay"
           label={t('pages.inbounds.periodicTrafficResetDay')}
-          rules={{ validate: rhfZodValidate(InboundDbFieldsSchema.shape.trafficResetDay) }}
+          rules={{
+            validate: rhfZodValidate(InboundDbFieldsSchema.shape.trafficResetDay),
+          }}
         >
           <InputNumber min={1} max={31} />
         </FormField>
@@ -1010,11 +1187,11 @@ export default function InboundFormModal({
         <AmneziawgFields
           awgPubKey={awgPubKey}
           regenInboundAwg={regenInboundAwg}
-          regenInboundAwgObfuscation={regenInboundAwgObfuscation}
+          editing={mode === 'edit'}
         />
       )}
 
-      {protocol === Protocols.TUIC && <TuicFields />}
+      {protocol === Protocols.TUIC && <TuicFields key={formSession} />}
 
       {protocol === Protocols.MASQUE && <MasqueSettingsFields />}
 
@@ -1036,8 +1213,14 @@ export default function InboundFormModal({
           saving={saving}
           selectedVlessAuth={selectedVlessAuth}
           vlessAuthKind={vlessAuthKind}
-          network={network}
-          security={security}
+          visionCapable={canEnableTlsFlow({
+            protocol,
+            settings: {
+              decryption: vlessDecryption,
+              encryption: vlessEncryption,
+            },
+            streamSettings: { network, security },
+          })}
           getNewVlessEnc={getNewVlessEnc}
           clearVlessEnc={clearVlessEnc}
         />
@@ -1086,12 +1269,23 @@ export default function InboundFormModal({
     for (const k of ALL) {
       if (k !== `${next}Settings`) delete cleaned[k];
     }
-    if (next === 'xdrive') {
-      /* The core would read the inbound's TLS as the storage API's client TLS. */
+    const capability = {
+      protocol,
+      settings: {
+        network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined,
+      },
+      streamSettings: { network: next },
+    };
+    /* On XDRIVE the core would read the inbound's TLS as the storage API's client TLS. */
+    const keepsSecurity =
+      (cleaned.security === 'tls' && canEnableTls(capability)) ||
+      (cleaned.security === 'reality' && canEnableReality(capability));
+    if (!keepsSecurity) {
       cleaned.security = 'none';
       delete cleaned.tlsSettings;
       delete cleaned.realitySettings;
-    } else {
+    }
+    if (next !== 'xdrive') {
       delete cleaned.address;
       delete cleaned.port;
     }
@@ -1181,8 +1375,8 @@ export default function InboundFormModal({
       <SockoptForm toggleSockopt={toggleSockopt} network={network} />
 
       {/* Transport masks don't apply to tunnel (a transparent forwarder), so
-          its stream tab is just sockopt + TProxy. */}
-      {protocol !== Protocols.TUNNEL && (
+          its stream tab is just sockopt + TProxy. No proxy client applies one either. */}
+      {protocol !== Protocols.TUNNEL && !proxyInbound && (
         <Controller
           control={control}
           name="streamSettings.finalmask"
@@ -1194,6 +1388,7 @@ export default function InboundFormModal({
               network={network}
               protocol={protocol}
               side="server"
+              onKcpMtu={(mtu) => setV('streamSettings.kcpSettings.mtu', mtu)}
             />
           )}
         />
@@ -1201,8 +1396,16 @@ export default function InboundFormModal({
     </>
   );
 
-  const tlsOk = canEnableTls({ protocol, streamSettings: { network, security } });
-  const realityOk = canEnableReality({ protocol, streamSettings: { network, security } });
+  const tlsOk = proxyInbound || canEnableTls({ protocol, streamSettings: { network, security } });
+  const realityOk =
+    !proxyInbound &&
+    canEnableReality({
+      protocol,
+      settings: {
+        network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined,
+      },
+      streamSettings: { network, security },
+    });
   const tlsOnly = protocol === Protocols.HYSTERIA || protocol === Protocols.MASQUE;
 
   const securityTab = (
@@ -1222,6 +1425,12 @@ export default function InboundFormModal({
           {realityOk && <Radio.Button value="reality">Reality</Radio.Button>}
         </Radio.Group>
       </Form.Item>
+      {protocol === Protocols.SHADOWSOCKS && security === 'reality' && wSsNetwork !== 'tcp' && (
+        <Alert type="error" showIcon title={t('pages.inbounds.form.shadowsocksRealityTcpOnly')} />
+      )}
+      {protocol === Protocols.SHADOWSOCKS && security === 'reality' && wSsNetwork === 'tcp' && (
+        <Alert type="info" showIcon title={t('pages.inbounds.form.shadowsocksRealityJsonOnly')} />
+      )}
 
       {security === 'tls' && (
         <TlsForm
@@ -1256,6 +1465,9 @@ export default function InboundFormModal({
             realityWatchDraft.current = entry;
           }}
           onWatchSwitched={(target, serverNames) => {
+            // A switch takes long enough to open another inbound before its reply arrives. The same
+            // one opened again still needs the reply: its form holds the old target.
+            if (dbInbound?.id !== editedInboundId.current) return;
             methods.setValue('streamSettings.realitySettings.target', target);
             methods.setValue('streamSettings.realitySettings.serverNames', serverNames);
             setScanResult(null);
@@ -1382,6 +1594,15 @@ export default function InboundFormModal({
         )}
       >
         <FormProvider {...methods}>
+          {blockedByOtherDomain && !binding && (
+            <Alert
+              type="warning"
+              showIcon
+              title={t('pages.inbounds.form.site.otherDomain', {
+                domain: existingSiteDomain,
+              })}
+            />
+          )}
           <Form
             colon={false}
             labelCol={{ sm: { span: 8 } }}
@@ -1476,18 +1697,39 @@ export default function InboundFormModal({
       />
       <DomainSetupModal
         open={domainTemplate !== null}
+        existingSite={domainTemplate?.id === 'vless-xhttp-tls' ? siteStatus : undefined}
         onClose={() => setDomainTemplate(null)}
-        onDone={(ctx) => {
+        onDone={(ctx, reused) => {
           const tpl = domainTemplate;
           setDomainTemplate(null);
           if (!tpl) return;
           void applyTemplate(tpl, ctx);
           if (ctx.domain && !isIpv4(ctx.domain)) {
-            messageApi.success(t('pages.inbounds.form.templateCertIssued', { domain: ctx.domain }));
+            messageApi.success(
+              reused
+                ? t('pages.inbounds.form.templateCertReused', {
+                    domain: ctx.domain,
+                  })
+                : t('pages.inbounds.form.templateCertIssued', {
+                    domain: ctx.domain,
+                  }),
+            );
           }
           messageApi.success(t('pages.inbounds.form.templateApplied'));
         }}
       />
+      {open && siteDialog && (
+        <InboundSiteDialog
+          action={siteDialog}
+          domain={siteDialog === 'detach' ? (siteStatus?.domain ?? '') : candidateDomain}
+          isLast={lastSiteBinding}
+          saving={saving}
+          onClose={() => setSiteDialog(null)}
+          onSave={(change) => {
+            void methods.handleSubmit(() => saveValues(change), onInvalid)();
+          }}
+        />
+      )}
     </ConfigProvider>
   );
 }

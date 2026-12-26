@@ -21,6 +21,42 @@ describe('Host form SNI', () => {
     vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
   });
 
+  it('allows editing only the fingerprint of a website host and keeps its public endpoint', async () => {
+    const save = vi.fn().mockResolvedValue({ success: true });
+    const site = {
+      ...host,
+      groupId: 'xhttp-site-bc',
+      security: 'tls',
+      fingerprint: 'firefox',
+      path: '/media/live/',
+    };
+    renderWithProviders(
+      <HostFormModal
+        open
+        mode="edit"
+        host={site}
+        inboundOptions={[]}
+        existingHosts={[site]}
+        save={save}
+        onOpenChange={() => {}}
+      />,
+    );
+    const fp = await screen.findByRole('combobox');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.mouseDown(fp.closest('.ant-select')!.querySelector('.ant-select-selector') ?? fp);
+    fireEvent.click(
+      await screen.findByText('chrome', { selector: '.ant-select-item-option-content' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0]).toMatchObject({
+      fingerprint: 'chrome',
+      hosts: site.hosts,
+      path: site.path,
+      sni: site.sni,
+    });
+  });
+
   it('saves an empty SNI after the last SNI tag is removed', async () => {
     const save = vi.fn().mockResolvedValue({ success: true });
     renderWithProviders(

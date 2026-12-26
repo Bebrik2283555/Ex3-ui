@@ -8,9 +8,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/mattn/go-sqlite3"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	modernsqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -37,6 +38,15 @@ func TestClientTrafficLifecyclePostgres(t *testing.T) {
 		{"sibling lifecycle", TestNodeInboundPushDisablingASharedClientRemovesItFromEveryHandler},
 		{"detached lifecycle", TestUpdate_NoInbound_SyncsEnforcementRow},
 		{"reattachment", TestAddClientStat_MultiInboundReattachStaysIdempotent},
+		{"narrow idle delayed start", TestAddClientTrafficNarrowsIdleRowsWhilePreservingDelayedStart},
+		{"queued bump cancellation", TestBumpClientsLastOnlineContextQueuedCancellationLeavesNoLateWrite},
+		{"shared subId single delete", TestClientDelete_SharedSubIDPreservesSurvivingHWIDs},
+		{"subId change and hwid rollback", TestClientDelete_SubIDPreFinalizationChangeAndRollback},
+		{"single delete five tables", TestClientDelete_CleansNodeBaselines},
+		{"single delete keepTraffic", TestClientDelete_KeepTrafficPreservesNodeBaselines},
+		{"legacy delete five tables", TestDeleteByEmail_FallbackCleansNodeBaselines},
+		{"delete fences and rollback", TestClientDelete_LifecycleFencesAndFinalTxRollback},
+		{"snapshot part revision consistency", TestNodeSnapshotPartRevisionConsistencyAndFailClosed},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("client_traffic_lifecycle")
@@ -85,7 +95,7 @@ func seedTrafficLifecycleInbound(t testing.TB, svc *InboundService, clients []mo
 	t.Helper()
 	inbound, _, err := svc.AddInbound(&model.Inbound{
 		UserId: 1, Tag: "lifecycle-edit", Remark: "before", Port: 43021,
-		Enable: true, Protocol: model.VLESS, Settings: clientsSettings(t, clients),
+		Enable: true, Protocol: model.VLESS, Settings: vlessClientsSettings(t, clients),
 		StreamSettings: `{"network":"tcp","security":"none"}`,
 	})
 	if err != nil {
@@ -212,13 +222,13 @@ func TestUpdateClientStatPreservesLifecycleAndCounters(t *testing.T) {
 
 func lifecycleUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	var sqliteErr sqlite3.Error
+	var sqliteErr *modernsqlite.Error
 	var coded interface {
 		error
 		Code() int
 	}
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" ||
-		errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique ||
+		errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE ||
 		errors.As(err, &coded) && coded.Code() == 2067
 }
 

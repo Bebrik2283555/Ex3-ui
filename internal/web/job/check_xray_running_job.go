@@ -3,6 +3,8 @@
 package job
 
 import (
+	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
@@ -13,21 +15,13 @@ import (
 // EventBus is set from web layer to publish events.
 var EventBus *eventbus.Bus
 
-// A restart that kept the core alive this long is treated as healthy; a core
-// that dies sooner is a crash loop (bad config, missing binary, OOM) and is
-// retried with a growing delay instead of every two seconds forever.
-const (
-	xrayRestartStableWindow = 30 * time.Second
-	xrayRestartMaxDelay     = time.Minute
-)
-
 // CheckXrayRunningJob monitors Xray process health and restarts it if it crashes.
 type CheckXrayRunningJob struct {
-	xrayService service.XrayService
-	checkTime   int
-	failures    int
-	restartedAt time.Time
-	retryAt     time.Time
+	xrayService    service.XrayService
+	checkTime      int
+	failedAttempts int
+	nextAttempt    time.Time
+	healthySince   time.Time
 }
 
 // NewCheckXrayRunningJob creates a new Xray health check job instance.
@@ -35,41 +29,48 @@ func NewCheckXrayRunningJob() *CheckXrayRunningJob {
 	return new(CheckXrayRunningJob)
 }
 
-// Run checks if Xray has crashed and restarts it after confirming it's down for 2 consecutive checks.
+const (
+	xrayWatchdogMaxDelay   = time.Minute
+	xrayWatchdogHealthyFor = 30 * time.Second
+)
+
+// Run confirms the core is down before restarting it. A short-lived child
+// does not reset the retry delay.
 func (j *CheckXrayRunningJob) Run() {
-	if !j.xrayService.DidXrayCrash() {
+	j.xrayService.ReapUnreapedXray()
+	j.check(time.Now, j.xrayService.DidXrayCrash(), func() error {
+		return j.xrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)
+	})
+}
+
+func (j *CheckXrayRunningJob) check(now func() time.Time, crashed bool, restart func() error) {
+	if !crashed {
 		j.checkTime = 0
-		if time.Since(j.restartedAt) >= xrayRestartStableWindow {
-			j.failures = 0
-			j.retryAt = time.Time{}
+		if j.healthySince.IsZero() {
+			j.healthySince = now()
+		} else if now().Sub(j.healthySince) >= xrayWatchdogHealthyFor {
+			j.failedAttempts = 0
+			j.nextAttempt = time.Time{}
 		}
 		return
 	}
-	j.checkTime++
-	// only restart if it's down 2 times in a row
-	if j.checkTime <= 1 {
+	j.healthySince = time.Time{}
+	j.checkTime = min(2, j.checkTime+1)
+	if j.checkTime < 2 || now().Before(j.nextAttempt) {
 		return
 	}
-	if !j.retryAt.IsZero() && time.Now().Before(j.retryAt) {
-		return
-	}
-	if !j.restartedAt.IsZero() && time.Since(j.restartedAt) < xrayRestartStableWindow {
-		j.failures++
-	}
-	err := j.xrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)
+	err := restart()
 	j.checkTime = 0
-	j.restartedAt = time.Now()
-	if err != nil {
-		logger.Error("Restart xray failed:", err)
+	if retryAt, ok := service.XrayPreBuildDeferral(err); ok {
+		// Follow the shared pre-build deadline without stacking a second exponential timer.
+		j.nextAttempt = retryAt
+		return
 	}
-	if j.failures > 0 {
-		delay := xrayRestartMaxDelay
-		if shift := j.failures - 1; shift < 4 {
-			if d := (10 * time.Second) << uint(shift); d < delay {
-				delay = d
-			}
-		}
-		j.retryAt = time.Now().Add(delay)
-		logger.Warningf("xray keeps exiting after start; next restart attempt in %s", delay)
+	base := time.Second << min(j.failedAttempts+1, 6)
+	delay := min(base+rand.N(time.Second), xrayWatchdogMaxDelay)
+	j.failedAttempts = min(j.failedAttempts+1, 6)
+	j.nextAttempt = now().Add(delay)
+	if err != nil && !errors.Is(err, service.ErrXrayCandidateDeferred) {
+		logger.Error("Restart xray failed:", err)
 	}
 }

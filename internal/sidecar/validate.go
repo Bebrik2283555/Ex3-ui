@@ -72,6 +72,7 @@ var (
 	saluteJazzRoomRE = regexp.MustCompile(`^[a-z0-9]{4,16}:[a-z0-9]{4,16}$`)
 	ktalkSpaceRE     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	ktalkRoomRE      = regexp.MustCompile(`^[A-Za-z0-9_-]{3,64}$`)
+	teamsCodeRE      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 )
 
 func validateOLCRTC(inst Instance, name string) error {
@@ -216,13 +217,21 @@ func validateOLCRTCRoomID(provider, raw, name string) error {
 	return nil
 }
 
-func validateOLCRTCVKTeamsRoom(raw, name string) error {
-	room := strings.TrimSpace(raw)
-	if room == "" {
-		return nil
+func teamsInviteURL(raw string) string {
+	const prefix = "https://calls.myteam.mail.ru/join/"
+	code := strings.TrimSpace(raw)
+	if strings.HasPrefix(code, prefix) {
+		code = strings.TrimSuffix(strings.TrimPrefix(code, prefix), "/")
 	}
-	if strings.ContainsAny(room, " \t\r\n") {
-		return fmt.Errorf("%s: vk teams room id must not contain whitespace or newlines", name)
+	if !teamsCodeRE.MatchString(code) {
+		return ""
+	}
+	return prefix + code
+}
+
+func validateOLCRTCVKTeamsRoom(raw, name string) error {
+	if strings.TrimSpace(raw) != "" && teamsInviteURL(raw) == "" {
+		return fmt.Errorf("%s: expected a VK Teams invite or code", name)
 	}
 	return nil
 }

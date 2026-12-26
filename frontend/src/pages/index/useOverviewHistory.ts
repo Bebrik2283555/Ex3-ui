@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { HttpUtil, TimeFormatter } from '@/utils';
 import type { Status } from '@/models/status';
@@ -26,6 +26,7 @@ export type OverviewSeriesKey = (typeof SERIES_KEYS)[number];
 export interface OverviewHistory {
   series: Record<OverviewSeriesKey, number[]>;
   labels: string[];
+  networkLabels: string[];
 }
 
 interface HistoryPoint {
@@ -36,6 +37,7 @@ interface HistoryPoint {
 interface HistoryWindow {
   series: Record<OverviewSeriesKey, number[]>;
   times: number[];
+  networkTimes: number[];
 }
 
 function emptySeries(): Record<OverviewSeriesKey, number[]> {
@@ -46,7 +48,17 @@ function emptySeries(): Record<OverviewSeriesKey, number[]> {
 }
 
 function emptyWindow(): HistoryWindow {
-  return { series: emptySeries(), times: [] };
+  return { series: emptySeries(), times: [], networkTimes: [] };
+}
+
+function isNetworkSeries(key: OverviewSeriesKey): boolean {
+  return key === 'netUp' || key === 'netDown';
+}
+
+function sharedNetworkTimes(up: ReadonlyMap<number, number>, down: ReadonlyMap<number, number>) {
+  return Array.from(up.keys())
+    .filter((time) => down.has(time))
+    .sort((a, b) => a - b);
 }
 
 function sampleOf(status: Status): Record<OverviewSeriesKey, number> {
@@ -81,25 +93,35 @@ export function peak(values: number[]): number {
 
 /* the seed bucket must be in the backend's allowedHistoryBuckets whitelist;
    2s is the smallest and matches the status poll cadence */
-function useLiveTrend(status: Status, hasData: boolean): OverviewHistory {
-  const [trend, setTrend] = useState<HistoryWindow>(emptyWindow);
+interface LiveHistoryWindow extends HistoryWindow {
+  scopeEpoch: number;
+  scopeSeeded: boolean;
+  unscopedSeeded: boolean;
+  scopeSampledAt?: number;
+}
 
-  const seededUnscoped = useRef(false);
-  const seedState = useRef<{ scope: string; complete: boolean } | null>(null);
+function seedTimesBefore(times: Iterable<number>, firstSample: number, windowStart: number) {
+  return [...new Set(times)]
+    .filter((t) => t >= windowStart && t + SEED_BUCKET_SECONDS <= firstSample)
+    .sort((a, b) => a - b);
+}
+
+function useLiveTrend(status: Status, hasData: boolean, enabled: boolean): OverviewHistory {
+  const [trend, setTrend] = useState<LiveHistoryWindow>(() => ({
+    ...emptyWindow(),
+    scopeEpoch: 0,
+    scopeSeeded: false,
+    unscopedSeeded: false,
+  }));
+  const { scopeEpoch, scopeSeeded, unscopedSeeded } = trend;
+  const scope = status.resourceScope;
 
   useEffect(() => {
     // The placeholder has no resource scope. Wait for the first real status,
     // then seed each scope once even if polling temporarily loses data.
-    if (
-      !hasData ||
-      (seedState.current?.scope === status.resourceScope && seedState.current.complete)
-    ) {
-      return;
-    }
-    seedState.current = { scope: status.resourceScope, complete: false };
+    if (!enabled || !hasData || scopeSeeded) return;
     let cancelled = false;
-    const seedUnscoped = !seededUnscoped.current;
-    const keys = seedUnscoped ? SERIES_KEYS : (['cpu', 'swap'] as const);
+    const keys = unscopedSeeded ? (['cpu', 'swap'] as const) : SERIES_KEYS;
 
     const seed = async () => {
       const responses = new Map<OverviewSeriesKey, HistoryPoint[]>();
@@ -114,35 +136,58 @@ function useLiveTrend(status: Status, hasData: boolean): OverviewHistory {
         }),
       );
       if (cancelled || responses.size === 0) return;
-      seedState.current = { scope: status.resourceScope, complete: true };
-      seededUnscoped.current = true;
 
       let axis: HistoryPoint[] = [];
       for (const points of responses.values()) {
         if (points.length > axis.length) axis = points;
       }
-      axis = tailWindow(axis);
-      if (axis.length === 0) return;
-
-      const seedTimes = axis.map((p) => Number(p.t) || 0);
-      const seedSeries = emptySeries();
-      for (const key of SERIES_KEYS) {
-        const byTs = new Map<number, number>();
-        for (const p of responses.get(key) ?? []) byTs.set(Number(p.t) || 0, Number(p.v) || 0);
-        seedSeries[key] =
-          status.resourceScope && (key === 'cpu' || key === 'swap')
-            ? seedTimes.flatMap((ts) => (byTs.has(ts) ? [byTs.get(ts)!] : []))
-            : seedTimes.map((ts) => byTs.get(ts) ?? 0);
-      }
-
+      const axisTimes = axis.map((p) => Number(p.t));
       setTrend((prev) => {
-        const merged = emptyWindow();
-        merged.times = seedUnscoped ? tailWindow(seedTimes.concat(prev.times)) : prev.times;
-        for (const key of SERIES_KEYS) {
-          merged.series[key] =
-            seedUnscoped || key === 'cpu' || key === 'swap'
-              ? tailWindow(seedSeries[key].concat(prev.series[key]))
-              : prev.series[key];
+        if (prev.scopeEpoch !== scopeEpoch) return prev;
+        // With no server timestamp on live samples, only join buckets inside the browser's window.
+        const windowStart =
+          prev.times[prev.times.length - 1] - OVERVIEW_WINDOW * LIVE_BUCKET_SECONDS;
+        const unscopedTimes = unscopedSeeded
+          ? []
+          : seedTimesBefore(axisTimes, prev.times[0], windowStart);
+        const firstScopedSample = prev.scopeSampledAt ?? prev.times[0];
+        const netUp = new Map(
+          (responses.get('netUp') ?? []).map((p) => [Number(p.t), Number(p.v)]),
+        );
+        const netDown = new Map(
+          (responses.get('netDown') ?? []).map((p) => [Number(p.t), Number(p.v)]),
+        );
+        const networkTimes = unscopedSeeded
+          ? []
+          : seedTimesBefore(sharedNetworkTimes(netUp, netDown), prev.times[0], windowStart);
+
+        const merged = {
+          ...prev,
+          scopeSeeded: true,
+          unscopedSeeded: true,
+          times: unscopedTimes.length ? tailWindow(unscopedTimes.concat(prev.times)) : prev.times,
+          networkTimes: tailWindow(networkTimes.concat(prev.networkTimes)),
+          series: { ...prev.series },
+        };
+        for (const key of keys) {
+          const scoped = key === 'cpu' || key === 'swap';
+          const byTime = new Map(
+            (responses.get(key) ?? []).map((p) => [Number(p.t), Number(p.v) || 0]),
+          );
+          const seedTimes = isNetworkSeries(key)
+            ? networkTimes
+            : scoped
+              ? seedTimesBefore(
+                  scope ? byTime.keys() : [...axisTimes, ...byTime.keys()],
+                  firstScopedSample,
+                  windowStart,
+                )
+              : unscopedTimes.filter((time) => byTime.has(time));
+          if (seedTimes.length) {
+            merged.series[key] = tailWindow(
+              seedTimes.map((t) => byTime.get(t) ?? 0).concat(prev.series[key]),
+            );
+          }
         }
         return merged;
       });
@@ -152,7 +197,7 @@ function useLiveTrend(status: Status, hasData: boolean): OverviewHistory {
     return () => {
       cancelled = true;
     };
-  }, [hasData, status.resourceScope]);
+  }, [enabled, hasData, scope, scopeEpoch, scopeSeeded, unscopedSeeded]);
 
   // Each polled status is appended during render; an effect would show the
   // chart one sample behind the numbers beside it.
@@ -160,14 +205,28 @@ function useLiveTrend(status: Status, hasData: boolean): OverviewHistory {
   if (hasData && status !== sampledStatus) {
     setSampledStatus(status);
     setTrend((prev) => {
-      const scopeChanged = sampledStatus && sampledStatus.resourceScope !== status.resourceScope;
+      const sampledAt = Math.floor(Date.now() / 1000);
+      const scopeChanged = sampledStatus !== null && sampledStatus.resourceScope !== scope;
       const point = sampleOf(status);
-      const next = emptyWindow();
-      next.times = tailWindow(prev.times.concat(Math.floor(Date.now() / 1000)));
+      const next = {
+        ...prev,
+        series: emptySeries(),
+        scopeEpoch: prev.scopeEpoch + Number(scopeChanged),
+        scopeSeeded: prev.scopeSeeded && !scopeChanged,
+        scopeSampledAt: scopeChanged ? sampledAt : (prev.scopeSampledAt ?? sampledAt),
+      };
+      next.times = tailWindow(prev.times.concat(sampledAt));
+      const networkAvailable =
+        status.metricAvailable('netTraffic') &&
+        status.metricAvailable('netUp') &&
+        status.metricAvailable('netDown');
+      next.networkTimes = networkAvailable
+        ? tailWindow(prev.networkTimes.concat(sampledAt))
+        : prev.networkTimes;
       for (const key of SERIES_KEYS) {
         const scoped = key === 'cpu' || key === 'swap';
         const previous = scoped && scopeChanged ? [] : prev.series[key];
-        next.series[key] = status.metricAvailable(key)
+        next.series[key] = (isNetworkSeries(key) ? networkAvailable : status.metricAvailable(key))
           ? tailWindow(previous.concat(point[key]))
           : previous;
       }
@@ -177,7 +236,14 @@ function useLiveTrend(status: Status, hasData: boolean): OverviewHistory {
 
   const labels = useMemo(() => trend.times.map(TimeFormatter.formatClock), [trend.times]);
 
-  return useMemo(() => ({ series: trend.series, labels }), [trend.series, labels]);
+  const networkLabels = useMemo(
+    () => trend.networkTimes.map(TimeFormatter.formatClock),
+    [trend.networkTimes],
+  );
+  return useMemo(
+    () => ({ series: trend.series, labels, networkLabels }),
+    [trend.series, labels, networkLabels],
+  );
 }
 
 interface RangedWindow extends HistoryWindow {
@@ -216,17 +282,21 @@ function rangedWindow(
   const times = [...new Set([...points.values()].flatMap((byTime) => [...byTime.keys()]))]
     .sort((a, b) => a - b)
     .slice(-RANGED_POINTS);
+  const networkTimes = sharedNetworkTimes(points.get('netUp')!, points.get('netDown')!).slice(
+    -RANGED_POINTS,
+  );
   const series = emptySeries();
   for (const key of SERIES_KEYS) {
     const byTime = points.get(key)!;
     // A metric this host cannot report stays empty; a zero line would read as an idle one.
     if (byTime.size === 0) continue;
-    series[key] =
-      key === 'cpu' || key === 'swap'
+    series[key] = isNetworkSeries(key)
+      ? networkTimes.map((t) => byTime.get(t)!)
+      : key === 'cpu' || key === 'swap'
         ? times.flatMap((t) => (byTime.has(t) ? [byTime.get(t)!] : []))
         : times.map((t) => byTime.get(t) ?? 0);
   }
-  return { series, times, scope, bucketSeconds };
+  return { series, times, networkTimes, scope, bucketSeconds };
 }
 
 function useRangedHistory(status: Status, enabled: boolean, bucketSeconds: number) {
@@ -241,7 +311,9 @@ function useRangedHistory(status: Status, enabled: boolean, bucketSeconds: numbe
       const msg = await HttpUtil.get<Partial<Record<OverviewSeriesKey, HistoryPoint[]>>>(
         `/panel/api/server/overviewHistory/${bucketSeconds}`,
         undefined,
-        { silent: true },
+        {
+          silent: true,
+        },
       ).catch(() => null);
       if (cancelled) return;
       // A failed request keeps the last window on screen.
@@ -259,8 +331,17 @@ function useRangedHistory(status: Status, enabled: boolean, bucketSeconds: numbe
   const current = trend && trend.scope === scope && trend.bucketSeconds === bucketSeconds;
   const times = current ? trend.times : undefined;
   const series = current ? trend.series : undefined;
+  const networkTimes = current ? trend.networkTimes : undefined;
   const labels = useMemo(() => rangedLabels(times ?? []), [times]);
-  return useMemo(() => ({ series: series ?? emptySeries(), labels }), [series, labels]);
+  const networkLabels = useMemo(() => {
+    if (!times || !networkTimes) return [];
+    const byTime = new Map(times.map((time, index) => [time, labels[index]]));
+    return networkTimes.map((time) => byTime.get(time) ?? rangedLabels([time])[0]);
+  }, [times, networkTimes, labels]);
+  return useMemo(
+    () => ({ series: series ?? emptySeries(), labels, networkLabels }),
+    [series, labels, networkLabels],
+  );
 }
 
 /* The default range is the live trend, appended from every status poll. A longer
@@ -270,7 +351,7 @@ export function useOverviewHistory(
   hasData: boolean,
   bucketSeconds: number = LIVE_BUCKET_SECONDS,
 ): OverviewHistory {
-  const live = useLiveTrend(status, hasData);
+  const live = useLiveTrend(status, hasData, bucketSeconds === LIVE_BUCKET_SECONDS);
   const ranged = useRangedHistory(
     status,
     hasData && bucketSeconds !== LIVE_BUCKET_SECONDS,

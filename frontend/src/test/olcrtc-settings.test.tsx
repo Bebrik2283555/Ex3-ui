@@ -113,12 +113,16 @@ describe('Ghostlane olcRTC schema and defaults', () => {
       expect(formMethods?.getValues('settings.sidecar.vkAuth' as never)).toBe('teams');
     });
     expect(view.queryByLabelText('Room / conference id')).toBeNull();
-    expect(view.getByText(/same mode.*VK Teams/i)).toBeTruthy();
+    expect(view.getByText('VK Teams (Rawline)')).toBeTruthy();
+    expect(
+      view.getByText(/refresh your subscription in Rawline.*import the new link/i),
+    ).toBeTruthy();
 
     await act(async () => {
       formMethods?.setValue('settings.sidecar.vkAuth' as never, 'account' as never);
     });
     expect(view.getByLabelText('Room / conference id')).toBeTruthy();
+    expect(view.queryByText(/refresh your subscription in Rawline/i)).toBeNull();
     expect(view.getByText(/different VK accounts/i)).toBeTruthy();
     expect(view.getByRole('button', { name: 'Sign in to VK account' })).toBeTruthy();
     const tokenInput = view.getByLabelText('Auth / account token');
@@ -163,5 +167,12 @@ describe('Ghostlane olcRTC schema and defaults', () => {
       await formMethods?.trigger('settings.sidecar.roomId' as never);
     });
     expect(await view.findByText(/dion\.vc\/event\/<slug>/i)).toBeTruthy();
+
+    await act(async () => {
+      formMethods?.setValue('settings.sidecar.provider' as never, 'vkcalls' as never);
+      formMethods?.setValue('settings.sidecar.vkAuth' as never, 'teams' as never);
+    });
+    expect(formMethods?.getValues('settings.sidecar.roomId' as never)).toBe('');
+    expect(view.queryByLabelText('Room / conference id')).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ import { ObjectUtil } from '@/utils';
 import type {
   SubProfileMode,
   SubHostSortMode,
+  InboundListOrder,
   NetworkTrafficMode,
   WechatMode,
 } from '@/schemas/setting';
@@ -32,7 +33,9 @@ export class AllSetting {
   subShowIdentityOnAllLinks = false;
   subInfoNodeEnable = false;
   subHwidRejectWithConfig = false;
+  subHwidManualImportOnPage = false;
   subHostSortMode: SubHostSortMode = 'inbound-first';
+  inboundListOrder: InboundListOrder = 'id';
   subCalendarExpireInclusive = false;
   subExpiredTemplate = '⛔ {{EMAIL}} | Expired: {{EXPIRE_DATE}}';
   subTrafficDepletedTemplate =
@@ -71,9 +74,10 @@ export class AllSetting {
   subPort = 2096;
   subPath = '/sub/';
   subJsonPath = '/json/';
-  subThroneEnable = false;
-  subThronePath = '/throne/';
+  subIncludeSidecars = true;
+  subJsonIncludeSidecars = true;
   subClashEnable = false;
+  subPageEnable = true;
   subClashPath = '/clash/';
   subDomain = '';
   externalTrafficInformEnable = false;
@@ -82,6 +86,9 @@ export class AllSetting {
   restartXrayOnClientDisable = true;
   restartXrayOnClientDepleted = true;
   nodeTrafficFetchTimeout = 4;
+  postgresAutoMaintenanceEnabled = false;
+  postgresAutoMaintenanceTime = '03:00';
+  postgresAutoMaintenanceStatus = 'disabled';
   mcpEnable = false;
   subCertFile = '';
   subKeyFile = '';
@@ -89,16 +96,19 @@ export class AllSetting {
   subUpdates = 12;
   subRateLimitEnable = false;
   subRateLimit = 60;
+  subLeakAlertEnable = false;
+  subLeakAlertMaxIPs = 5;
+  subLeakAlertWindowHours = 24;
   subEncrypt = true;
   subURI = '';
   subJsonURI = '';
-  subThroneURI = '';
   subClashURI = '';
   subClashEnableRouting = false;
   subClashRules = '';
   subClashRemoteDNS = false;
   subJsonMux = '';
   subJsonRules = '';
+  subJsonDomainStrategy = 'AsIs';
   subJsonRoutingRules = '';
   subJsonDns = '';
   subJsonFinalMask = '';
@@ -197,6 +207,8 @@ export class AllSetting {
   smtpMemory = 80;
   outboundDownThreshold = 3;
   nodeDownThreshold = 1;
+  clientTrafficAlertMB = 5000;
+  clientTrafficAlertMinutes = 30;
   hasTgBotToken = false;
   hasTwoFactorToken = false;
   hasLdapPassword = false;

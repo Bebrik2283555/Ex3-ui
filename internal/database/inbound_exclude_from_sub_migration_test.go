@@ -6,8 +6,9 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/sqlite"
 )
 
 // Legacy inbounds schema without exclude_from_sub — the upgrade path AddColumn must cover.

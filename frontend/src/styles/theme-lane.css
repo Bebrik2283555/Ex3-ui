@@ -83,7 +83,12 @@ html[data-theme='lane']
   border-radius: 16px;
 }
 
-html[data-theme='lane'] .ant-segmented.ant-segmented-sm {
+html[data-theme='lane']
+  :is(
+    .ant-segmented.ant-segmented-sm,
+    .ant-btn.optimize-dns-benchmark,
+    .inbound-form-title .ant-btn-sm
+  ) {
   border-radius: 12px;
 }
 

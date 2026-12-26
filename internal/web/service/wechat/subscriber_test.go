@@ -143,3 +143,80 @@ func TestSubscriberSupportsAllNativeEventsWithoutFilesOrGlobalBotLocale(t *testi
 		t.Fatalf("Telegram's global Russian locale changed WeChat text: %s", texts[4])
 	}
 }
+
+func TestSubscriberListsHeavyClientsOneToALine(t *testing.T) {
+	settings := setupSettings(t, map[string]string{
+		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
+		"wechatEnabledEvents": "client.traffic.high", "wechatLang": "en-US",
+	})
+	var texts []string
+	svc := NewService(settings)
+	svc.httpClient = localReceiver(t, func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload Envelope
+		if err := json.Unmarshal(body, &payload); err != nil || payload.Event != "client.traffic.high" {
+			t.Errorf("invalid event request: %s (%v)", body, err)
+		}
+		// The envelope opens with a line naming this host.
+		_, alert, _ := strings.Cut(payload.Text, "\n")
+		texts = append(texts, alert)
+	})
+	clients := []eventbus.ClientTrafficUsage{
+		{Email: "alice", Bytes: 7 << 30},
+		{Email: "bob", Bytes: 5<<30 + 512<<20},
+	}
+	const listed = "3x-ui · Client traffic over 5000 MB within 30 minutes\nalice — 7.00GB\nbob — 5.50GB"
+	subscriber := NewSubscriber(settings, svc)
+	for i, more := range []int{0, 3} {
+		subscriber.HandleEvent(eventbus.Event{
+			Type:   eventbus.EventClientTrafficHigh,
+			Source: clients[i].Email,
+			Data:   &eventbus.ClientTrafficData{Clients: clients, More: more, LimitMB: 5000, Minutes: 30},
+		})
+	}
+	want := []string{listed, listed + "\n…and 3 more"}
+	if len(texts) != 2 || texts[0] != want[0] || texts[1] != want[1] {
+		t.Fatalf("texts = %q\nwant    %q", texts, want)
+	}
+}
+
+func TestSubscriber_SubLeakDetected(t *testing.T) {
+	settings := setupSettings(t, map[string]string{
+		"wechatEnable": "true", "wechatMode": "webhook", "wechatWebhookURL": "https://receiver.example/notify",
+		"wechatEnabledEvents": "sub.leak.detected", "wechatLang": "en-US",
+	})
+	var texts []string
+	svc := NewService(settings)
+	svc.httpClient = localReceiver(t, func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload Envelope
+		if err := json.Unmarshal(body, &payload); err != nil || payload.Event != "sub.leak.detected" {
+			t.Errorf("invalid event request: %s (%v)", body, err)
+		}
+		texts = append(texts, payload.Text)
+	})
+
+	NewSubscriber(settings, svc).HandleEvent(eventbus.Event{
+		Type:   eventbus.EventSubLeakDetected,
+		Source: "raw-secret-subid-123",
+		Data: &eventbus.SubLeakData{
+			Fingerprint:           "sub-fp",
+			Emails:                []string{"alice\nx", "bob", strings.Repeat("z", 300)},
+			MoreEmails:            1,
+			MoreEmailsApprox:      true,
+			DistinctIPs:           4,
+			DistinctIPsLowerBound: true,
+			LimitIPs:              3,
+			WindowHours:           12,
+			SampleIPs:             []string{"198.51.100.1"},
+		},
+	})
+	if len(texts) != 1 || strings.Contains(texts[0], "raw-secret-subid-123") ||
+		!strings.Contains(texts[0], "Fingerprint: sub-fp") ||
+		!strings.Contains(texts[0], "Suspected subscription sharing: 4+ distinct addresses (limit 3) within 12 hours") ||
+		!strings.Contains(texts[0], "alice x, bob, zzz") ||
+		strings.Contains(texts[0], strings.Repeat("z", 129)) ||
+		!strings.Contains(texts[0], "(+1 approx)") {
+		t.Fatalf("unexpected wechat alert texts: %q", texts)
+	}
+}

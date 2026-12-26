@@ -1,6 +1,9 @@
 package warp
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -53,6 +56,7 @@ func TestInstallScriptIPv4OnlyAndSafeReconnect(t *testing.T) {
 		"FAMILY_FILE",
 		"H2_V6",
 		"V6_FAIL",
+		": > /run/warp-breakout-ips",
 		"|| echo \"000 999\"",
 	} {
 		if strings.Contains(script, forbidden) {
@@ -87,5 +91,70 @@ func TestInstallScriptIPv4OnlyAndSafeReconnect(t *testing.T) {
 		if !strings.Contains(script, required) {
 			t.Fatalf("warp-usque.sh missing expected %q", required)
 		}
+	}
+}
+
+func TestWarpUninstallCoversInstalledFiles(t *testing.T) {
+	cli, err := os.ReadFile(filepath.Join("..", "..", "x-ui.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, uninstall, ok := strings.Cut(string(cli), "\nuninstall() {")
+	if !ok {
+		t.Fatal("missing CLI uninstall function")
+	}
+	uninstall, _, _ = strings.Cut(uninstall, "\n}")
+	routeCleanup := strings.Index(uninstall, `ip -4 route del "$warp_ip/32"`)
+	if routeCleanup < 0 || routeCleanup > strings.Index(uninstall, "rm -rf /etc/usque") ||
+		routeCleanup > strings.Index(uninstall, "rm -f /run/warp-watch.state") {
+		t.Error("CLI must clean up WARP routes before deleting endpoint and route state")
+	}
+	removed := make(map[string]bool)
+	for line := range strings.SplitSeq(strings.ReplaceAll(uninstall, "\\\n", " "), "\n") {
+		if paths, ok := strings.CutPrefix(strings.TrimSpace(line), "rm -f "); ok {
+			for _, path := range strings.Fields(paths) {
+				removed[path] = true
+			}
+		}
+	}
+
+	// Exercise the actual file cleanup against the fixed paths used by the installer.
+	root := t.TempDir()
+	fixed := regexp.MustCompile(`/(?:run|usr/local/bin|var/log)/(?:warp-[a-z0-9.-]+|usque)`)
+	paths := map[string]bool{
+		rotateStamp: true, installLog: true, watchLog + ".tmp": true,
+		"/run/warp-tls.ok.tmp": true, "/run/warp-endpoint.fail.tmp": true,
+	}
+	for _, path := range fixed.FindAllString(string(installScript), -1) {
+		// Skip mktemp directory prefixes such as /run/warp-dc.XXXXXX.
+		if !strings.HasSuffix(path, ".") {
+			paths[path] = true
+		}
+	}
+	for path := range paths {
+		name := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !removed[path] {
+			t.Errorf("x-ui uninstall misses %s", path)
+		}
+	}
+	unrelated := filepath.Join(root, "var/log/warp-relay.log")
+	if err := os.WriteFile(unrelated, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removeWarpFiles(root)
+	removeWarpFiles(root)
+	for path := range paths {
+		if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
+			t.Errorf("WARP uninstall left %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatalf("unrelated log: %v", err)
 	}
 }

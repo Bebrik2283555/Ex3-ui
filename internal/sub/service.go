@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -63,8 +65,9 @@ type SubService struct {
 	subInfoNodeEnable          bool
 	subCalendarExpireInclusive bool
 	calendarExpireLocation     *time.Location
-	// forceSidecars lets the qThrone feed carry sidecar links even when the
-	// regular subscription setting hides them.
+	includeSidecars            bool
+	jsonIncludeSidecars        bool
+	// The panel QR view also exports direct links when the raw feed hides them.
 	forceSidecars              bool
 	subExpiredTemplate         string
 	subTrafficDepletedTemplate string
@@ -116,7 +119,12 @@ type SubService struct {
 	amneziaWGServerByInbound map[int]*amneziawg.ServerSettings
 	// linkRemarks maps a remark-less link (mtproto) to its remark; only the sub page
 	// sets it, so the Configs tab can name the row.
-	linkRemarks map[string]string
+	linkRemarks      map[string]string
+	fetchObservation *subscriptionFetchObservation
+	// linkFilter narrows the configs a sub page lists (nil lists all);
+	// omittedOwners keeps the emails of the configs that page leaves out.
+	linkFilter    *subLinkFilter
+	omittedOwners []string
 }
 
 // tuicLinkInstance indexes a decoded TUIC inbound's clients by email
@@ -187,8 +195,12 @@ func (s *SubService) PrepareForRequest(host string) {
 	s.hostGroupsByClientGroup = nil
 	s.clientGroupIndexLoaded = false
 	s.rendered = 0
+	s.linkFilter = nil
+	s.omittedOwners = nil
 	s.wireguardDeviceSelected = false
 	s.hostsFirst = settings.HostSortMode == "hosts-first"
+	s.includeSidecars = settings.IncludeSidecars
+	s.jsonIncludeSidecars = settings.JsonIncludeSidecars
 	s.loadNodes()
 	s.loadRemarkSettings(settings)
 	s.subCalendarExpireInclusive = settings.CalendarExpireInclusive
@@ -414,7 +426,18 @@ func listenIsInternalOnly(listen string) bool {
 // matchingClients selects normalized subId members (email-deduped, #5134).
 // WG/AWG copy this inbound's settings tunnel identity first so shared wg_* columns cannot leak (#6641).
 func (s *SubService) matchingClients(inbound *model.Inbound, subId string) []model.Client {
-	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId)
+	var observe func(model.Client, service.SubscriptionFetchIdentity)
+	if s.fetchObservation != nil {
+		observe = func(client model.Client, identity service.SubscriptionFetchIdentity) {
+			if inbound.Protocol == model.WireGuard && s.wireguardDevice != "" && s.wireguardDevice != "primary" {
+				if _, err := selectWireguardDevice(client, s.wireguardDevice); err != nil {
+					return
+				}
+			}
+			s.fetchObservation.add(identity)
+		}
+	}
+	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId, observe)
 	if err != nil {
 		logger.Error("SubService - GetClientsBySubId: Unable to get clients from inbound")
 		return nil
@@ -451,6 +474,57 @@ func countHiddenClients(clients []model.Client, seenEmails map[string]struct{}) 
 		}
 	}
 	return anyEnabled
+}
+
+// subLinkFilter optionally restricts which inbounds and external links are emitted
+// on a subscription page while keeping omitted clients in usage, summary, and online state.
+type subLinkFilter struct {
+	allowInbound  func(*model.Inbound) bool
+	allowExternal bool
+}
+
+func (f *subLinkFilter) allowsInbound(inbound *model.Inbound) bool {
+	return f == nil || f.allowInbound == nil || f.allowInbound(inbound)
+}
+
+func (f *subLinkFilter) allowsExternal() bool {
+	return f == nil || f.allowExternal
+}
+
+func handImportLinkFilter() *subLinkFilter {
+	return &subLinkFilter{
+		allowInbound: func(inbound *model.Inbound) bool {
+			return importedByHand(inbound.Protocol)
+		},
+		allowExternal: false,
+	}
+}
+
+// importedByHand names the protocols whose configs people usually import by hand:
+// Telegram takes the MTProto link, WireGuard apps and routers take the .conf.
+func importedByHand(protocol model.Protocol) bool {
+	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG
+}
+
+// omitOwner records, once, the owner of a config the page leaves out.
+func (s *SubService) omitOwner(email string) {
+	if !slices.Contains(s.omittedOwners, email) {
+		s.omittedOwners = append(s.omittedOwners, email)
+	}
+}
+
+// omitInboundClients keeps a filtered inbound's clients in usage/summary/online state
+// without emitting any config links for it.
+func (s *SubService) omitInboundClients(clients []model.Client, seenEmails map[string]struct{}, hasEnabled *bool, result *[]string) {
+	if countHiddenClients(clients, seenEmails) {
+		*hasEnabled = true
+	}
+	for _, client := range clients {
+		s.omitOwner(client.Email)
+	}
+	if *result == nil {
+		*result = []string{}
+	}
 }
 
 // overlayInboundTunnelIdentity copies per-inbound tunnel fields from settings.
@@ -492,16 +566,6 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 		out = append(out, client)
 	}
 	return out, nil
-}
-
-// RecordSubscriptionFetch records a successful subscription response for all clients sharing subId.
-func (s *SubService) RecordSubscriptionFetch(subId string) error {
-	if strings.TrimSpace(subId) == "" {
-		return nil
-	}
-	return database.GetDB().Model(&xray.ClientTraffic{}).
-		Where("email IN (SELECT email FROM clients WHERE sub_id = ?)", subId).
-		Update("last_sub_fetch", time.Now().UnixMilli()).Error
 }
 
 // GetSubs retrieves subscription links for a given subscription ID and host.
@@ -599,9 +663,7 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 
 	seenEmails := make(map[string]struct{})
 	var sidecarLinks []string
-	// The regular URI subscription carries Xray links only; qThrone and the
-	// panel QR view opt in via forceSidecars.
-	includeSidecars := s.forceSidecars
+	includeSidecars := s.includeSidecars || s.forceSidecars
 	for _, inbound := range inbounds {
 		clients := s.matchingWireguardDeviceClients(inbound, subId)
 		if len(clients) == 0 {
@@ -613,6 +675,10 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			}
 			continue
 		}
+		if !s.linkFilter.allowsInbound(inbound) {
+			s.omitInboundClients(clients, seenEmails, &hasEnabledClient, &result)
+			continue
+		}
 		if model.IsSidecarProtocol(inbound.Protocol) {
 			for _, client := range clients {
 				if client.Enable {
@@ -620,7 +686,7 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 				}
 				emails = append(emails, client.Email)
 				seenEmails[client.Email] = struct{}{}
-				if includeSidecars {
+				if includeSidecars && client.Enable {
 					sidecarLinks = append(sidecarLinks, sidecar.LinkFor(inbound, client.Email)...)
 				}
 			}
@@ -693,8 +759,11 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		if ext.Enable {
 			hasEnabledClient = true
 		}
-		if !ext.Active {
+		if !ext.Active || !s.linkFilter.allowsExternal() {
 			seenEmails[ext.Email] = struct{}{}
+			if ext.Active {
+				s.omitOwner(ext.Email)
+			}
 			if result == nil {
 				result = []string{}
 			}
@@ -709,7 +778,12 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		}
 	}
 
-	result = append(result, sidecarLinks...)
+	for _, link := range uniqueLinks(sidecarLinks) {
+		if !s.keepLink(link) {
+			break
+		}
+		result = append(result, link)
+	}
 	result = uniqueLinks(result)
 
 	uniqueEmails := make([]string, 0, len(seenEmails))
@@ -1105,6 +1179,8 @@ func (s *SubService) GetLink(inbound *model.Inbound, email string) string {
 		return s.genAmneziaWGLink(inbound, email)
 	case "tuic":
 		return s.genTuicLink(inbound, email)
+	case "masque":
+		return s.genMasqueLink(inbound, email)
 	}
 	return ""
 }
@@ -1318,7 +1394,12 @@ func amneziaWGConfigText(server *amneziawg.ServerSettings, client *model.Client,
 	if client.PreSharedKey != "" {
 		lines = append(lines, "PresharedKey = "+client.PreSharedKey)
 	}
-	lines = append(lines, "AllowedIPs = 0.0.0.0/0, ::/0", fmt.Sprintf("Endpoint = %s:%d", host, port))
+	allowedIPs := strings.TrimSpace(server.ClientAllowedIPs)
+	if allowedIPs == "" {
+		allowedIPs = "0.0.0.0/0, ::/0"
+	}
+	endpoint := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	lines = append(lines, "AllowedIPs = "+allowedIPs, "Endpoint = "+endpoint)
 	if client.KeepAlive != nil {
 		keepAlive := client.KeepAliveText()
 		if (strings.Contains(keepAlive, "-") && client.KeepAlive.Validate(true) == nil) || client.KeepAlive.Seconds() > 0 {
@@ -1424,6 +1505,14 @@ func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
 	}
 	obj["id"] = client.ID
 	obj["scy"] = normalizeVmessSecurity(client.Security)
+	if security == "reality" {
+		params := make(map[string]string)
+		applyShareRealityParams(stream, params, subKey(client))
+		delete(params, "security")
+		for key, value := range params {
+			obj[key] = value
+		}
+	}
 
 	externalProxies, _ := stream["externalProxy"].([]any)
 
@@ -1476,7 +1565,7 @@ func vlessFlowAllowed(network, security string, settings map[string]any) bool {
 	if network == "xdrive" {
 		return false
 	}
-	if network == "tcp" && (security == "tls" || security == "reality") {
+	if common.IsTCPTransport(network) && (security == "tls" || security == "reality") {
 		return true
 	}
 	return vlessEncryptionEnabled(settings)
@@ -1603,8 +1692,8 @@ func encodeUserinfo(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
-// encodeLinkUserinfo escapes with the WHATWG userinfo set, as the panel's own links do through
-// the browser's URL parser, so a non-UUID id reads the same in a subscription and a QR.
+// encodeLinkUserinfo escapes with the WHATWG userinfo set the panel's browser-built links used,
+// so a non-UUID id imported from either kind of link reads the same.
 func encodeLinkUserinfo(s string) string {
 	const escaped = " \"#<>?`{}/:;=@[\\]^|"
 	var sb strings.Builder
@@ -1643,6 +1732,11 @@ func escapeLinkHost(host string) string {
 
 func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) string {
 	if inbound.Protocol != model.Shadowsocks {
+		return ""
+	}
+	// ONE classification per link; protected and ambiguous rows never emit a URI.
+	if state, err := service.ClassifyShadowsocksReality(inbound); err != nil ||
+		state != service.ShadowsocksRealityOrdinary {
 		return ""
 	}
 	address := s.resolveInboundAddress(inbound)
@@ -1717,17 +1811,8 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 	return buildLinkWithParams(link, params, s.genRemark(inbound, email, "", streamNetwork))
 }
 
-func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) string {
-	if inbound.Protocol != model.Hysteria {
-		return ""
-	}
-	var stream map[string]any
-	_ = json.Unmarshal([]byte(inbound.StreamSettings), &stream)
-	client, ok := s.clientForLink(inbound, email)
-	if !ok {
-		return ""
-	}
-	auth := encodeUserinfo(client.Auth)
+// hysteriaLinkParams renders one endpoint's stream as the query of a Hysteria link.
+func hysteriaLinkParams(inboundID int, stream map[string]any) map[string]string {
 	params := make(map[string]string)
 
 	params["security"] = "tls"
@@ -1760,9 +1845,6 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 			params["vcn"] = vcn
 		}
 		if pins, ok := pinnedSha256List(tlsSettings); ok {
-			for i, p := range pins {
-				pins[i] = hysteriaPinHex(p)
-			}
 			params["pinSHA256"] = strings.Join(pins, ",")
 		}
 	}
@@ -1789,8 +1871,8 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 					if extra := extraSalamanderKeys(settings, gecko != ""); len(extra) > 0 {
 						// Warn again when the set changes; log a bounded sample of the names.
 						digest := sha256.Sum256([]byte(strings.Join(extra, "\x00")))
-						if prev, _ := salamanderWarningSeen.Swap(inbound.Id, digest); prev != digest {
-							logger.Warningf("SubService - inbound %d: salamander settings %.32q cannot be expressed in a hysteria2 URI; standard clients will fail the handshake", inbound.Id, extra[:min(len(extra), 8)])
+						if prev, _ := salamanderWarningSeen.Swap(inboundID, digest); prev != digest {
+							logger.Warningf("SubService - inbound %d: salamander settings %.32q cannot be expressed in a hysteria2 URI; standard clients will fail the handshake", inboundID, extra[:min(len(extra), 8)])
 						}
 					}
 					if params["obfs"] == "" {
@@ -1803,17 +1885,27 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 		}
 	}
 
-	settings := s.linkSettings(inbound)
-	version, _ := settings["version"].(float64)
+	if hopPorts := hysteriaHopPorts(stream); hopPorts != "" {
+		params["mport"] = hopPorts
+	}
+	return params
+}
+
+func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) string {
+	if inbound.Protocol != model.Hysteria {
+		return ""
+	}
+	var stream map[string]any
+	_ = json.Unmarshal([]byte(inbound.StreamSettings), &stream)
+	client, ok := s.clientForLink(inbound, email)
+	if !ok {
+		return ""
+	}
+	auth := encodeUserinfo(client.Auth)
+	version, _ := s.linkSettings(inbound)["version"].(float64)
 	protocol := "hysteria2"
 	if int(version) == 1 {
 		protocol = "hysteria"
-	}
-
-	// Set before the externalProxy fan-out: a Host overrides only the
-	// address, so every endpoint inherits the inbound's UDP hop range.
-	if hopPorts := hysteriaHopPorts(stream); hopPorts != "" {
-		params["mport"] = hopPorts
 	}
 
 	// Fan out one link per External Proxy entry if any. Previously this
@@ -1822,6 +1914,7 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 	// endpoint (e.g. a CDN hostname + port that forwards to the node).
 	// Matches the behaviour of genVlessLink / genTrojanLink / ….
 	externalProxies, _ := stream["externalProxy"].([]any)
+	delete(stream, "externalProxy")
 	if len(externalProxies) > 0 {
 		links := make([]string, 0, len(externalProxies))
 		for _, externalProxy := range externalProxies {
@@ -1834,8 +1927,10 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 			if dest == "" || !okPort {
 				continue
 			}
-			epParams := cloneStringMap(params)
-			applyExternalProxyHysteriaParams(ep, epParams)
+			params := hysteriaLinkParams(inbound.Id, hysteriaEndpointStream(stream, ep))
+			if insecure, _ := ep["allowInsecure"].(bool); insecure {
+				params["insecure"] = "1"
+			}
 
 			link := fmt.Sprintf("%s://%s@%s", protocol, auth, joinHostPort(dest, int(portF)))
 			// VLESS/Trojan/SS get the host's description through buildEndpointLinks;
@@ -1844,7 +1939,7 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 			if !s.omitServerDescription {
 				remark = appendHappServerDescription(remark, externalProxyToEndpoint(ep).ServerDescription)
 			}
-			links = append(links, buildLinkWithParams(link, epParams, remark))
+			links = append(links, buildLinkWithParams(link, params, remark))
 		}
 		return strings.Join(links, "\n")
 	}
@@ -1852,7 +1947,7 @@ func (s *SubService) genHysteriaLink(inbound *model.Inbound, email string) strin
 	// No external proxy configured — use the inbound's resolved address so
 	// node-managed inbounds get the node's host instead of the central panel's.
 	link := fmt.Sprintf("%s://%s@%s", protocol, auth, joinHostPort(s.resolveInboundAddress(inbound), inbound.Port))
-	return buildLinkWithParams(link, params, s.genRemark(inbound, email, "", "quic"))
+	return buildLinkWithParams(link, hysteriaLinkParams(inbound.Id, stream), s.genRemark(inbound, email, "", "quic"))
 }
 
 // hysteriaHopPorts returns the configured Hysteria2 UDP port-hopping range, or
@@ -2004,6 +2099,7 @@ func unmarshalStreamSettings(streamSettings string) map[string]any {
 	var stream map[string]any
 	_ = json.Unmarshal([]byte(streamSettings), &stream)
 	model.NormalizeXhttpExtra(stream)
+	streamcompat.ReplaceRefusedValues(stream)
 	return stream
 }
 
@@ -2077,7 +2173,7 @@ func applyShareNetworkParams(stream map[string]any, streamNetwork string, params
 // VMess base64 JSON link object. VMess supports arbitrary keys, so we
 // flatten the SplitHTTPConfig "extra" fields directly onto obj.
 func applyXhttpExtraObj(xhttp map[string]any, obj map[string]any) {
-	if xpb, ok := xhttp["xPaddingBytes"].(string); ok && len(xpb) > 0 {
+	if xpb := xhttpRange(xhttp["xPaddingBytes"]); xpb != "" {
 		obj["x_padding_bytes"] = xpb
 	}
 	maps.Copy(obj, buildXhttpExtra(xhttp))
@@ -2127,9 +2223,13 @@ func applyVmessNetworkParams(stream map[string]any, network string, obj map[stri
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
 		applyPathAndHostObj(xhttp, obj)
-		if mode, ok := xhttp["mode"].(string); ok {
-			obj["mode"] = mode
+		// VMess clients such as v2rayN read the XHTTP mode from "type" only, as the panel link writes it.
+		mode, _ := xhttp["mode"].(string)
+		if mode == "" {
+			mode = "auto"
 		}
+		obj["type"] = mode
+		obj["mode"] = mode
 		applyXhttpExtraObj(xhttp, obj)
 	}
 }
@@ -2253,7 +2353,7 @@ func pinnedSha256List(tlsClientSettings any) ([]string, bool) {
 		if !ok || s == "" {
 			continue
 		}
-		out = append(out, s)
+		out = append(out, certPinHex(s))
 	}
 	if len(out) == 0 {
 		return nil, false
@@ -2261,17 +2361,9 @@ func pinnedSha256List(tlsClientSettings any) ([]string, bool) {
 	return out, true
 }
 
-// hysteriaPinHex normalises a pinnedPeerCertSha256 entry into the 64-character
-// lowercase hex form that Xray-core's Hysteria2 pinSHA256 parser requires.
-//
-// The panel stores pins in several shapes: base64 (xray-core's native TLS
-// format, used by the generate button and the JSON subscription) and hex —
-// either bare or colon-separated as `openssl x509 -fingerprint -sha256` emits
-// it. Hysteria2 clients hex-decode pinSHA256 and crash on a base64 value, so
-// each entry is coerced to bare hex here. Anything that is neither a 32-byte
-// hex nor a 32-byte base64 SHA-256 is returned unchanged so unexpected data is
-// not silently dropped. Mirrors decodeCertPin in internal/web/service/node.go.
-func hysteriaPinHex(pin string) string {
+// certPinHex normalises a certificate pin to bare lowercase hex, the only form xray-core and the
+// Hysteria2 clients take. Older panels stored base64; an unknown value stays as it is.
+func certPinHex(pin string) string {
 	pin = strings.TrimSpace(pin)
 	if h := strings.ReplaceAll(pin, ":", ""); len(h) == hex.EncodedLen(sha256.Size) {
 		if _, err := hex.DecodeString(h); err == nil {
@@ -2337,7 +2429,7 @@ func subKey(c model.Client) string {
 }
 
 // deriveSpiderX maps the seed and a stable client key to a per-client "/path" plus the seed's
-// query, where xray reads its spider settings (#6693); frontend/src/lib/xray/spider-x.ts mirrors it.
+// query, where xray reads its spider settings (#6693).
 func deriveSpiderX(seed, clientKey string) string {
 	if seed == "" && clientKey == "" {
 		return "/" + random.Seq(15)
@@ -2370,10 +2462,21 @@ func buildVmessLink(obj map[string]any) string {
 
 func cloneVmessShareObj(baseObj map[string]any, newSecurity string) map[string]any {
 	newObj := map[string]any{}
+	stripReality := newSecurity != "same" && newSecurity != "reality" && baseObj["tls"] == "reality"
 	for key, value := range baseObj {
-		if newSecurity != "none" || (key != "alpn" && key != "sni" && key != "fp" && key != "pcs" && key != "cs") {
-			newObj[key] = value
+		if stripReality {
+			switch key {
+			case "sni", "fp", "pbk", "sid", "spx", "pqv":
+				continue
+			}
 		}
+		if newSecurity == "none" {
+			switch key {
+			case "alpn", "sni", "fp", "pcs", "cs":
+				continue
+			}
+		}
+		newObj[key] = value
 	}
 	return newObj
 }
@@ -2429,27 +2532,6 @@ func applyExternalProxyTLSParams(ep map[string]any, params map[string]string, se
 	}
 	if cs, ok := externalProxyCipherSuites(ep); ok {
 		params["cs"] = cs
-	}
-}
-
-// applyExternalProxyHysteriaParams overrides the cert pin for a single
-// external-proxy entry on a Hysteria link. Hysteria carries the pin as a hex
-// `pinSHA256` (not the `pcs` the URL-param protocols use), so each entry is
-// coerced through hysteriaPinHex like the main pin. sni/fp/alpn are left as
-// the inbound's own — Hysteria external proxies are typically alternate
-// endpoints (port-hop / CDN) fronting the same certificate.
-func applyExternalProxyHysteriaParams(ep map[string]any, params map[string]string) {
-	if pins, ok := externalProxyPins(ep["pinnedPeerCertSha256"]); ok {
-		hexPins := make([]string, 0, len(pins))
-		for _, p := range pins {
-			if s, ok := p.(string); ok {
-				hexPins = append(hexPins, hysteriaPinHex(s))
-			}
-		}
-		params["pinSHA256"] = strings.Join(hexPins, ",")
-	}
-	if ai, ok := ep["allowInsecure"].(bool); ok && ai {
-		params["insecure"] = "1"
 	}
 }
 
@@ -2624,7 +2706,7 @@ func externalProxyPins(value any) ([]any, bool) {
 		out := make([]any, 0, len(v))
 		for _, item := range v {
 			if item != "" {
-				out = append(out, item)
+				out = append(out, certPinHex(item))
 			}
 		}
 		return out, len(out) > 0
@@ -2632,7 +2714,7 @@ func externalProxyPins(value any) ([]any, bool) {
 		out := make([]any, 0, len(v))
 		for _, item := range v {
 			if s, ok := item.(string); ok && s != "" {
-				out = append(out, s)
+				out = append(out, certPinHex(s))
 			}
 		}
 		return out, len(out) > 0
@@ -2869,8 +2951,18 @@ func buildXhttpExtra(xhttp map[string]any) map[string]any {
 		extra["mode"] = mode
 	}
 
-	if xpb, ok := xhttp["xPaddingBytes"].(string); ok && len(xpb) > 0 {
-		extra["xPaddingBytes"] = xpb
+	// Values matching xray-core's own defaults are redundant on the wire and
+	// the literal scMinPostsIntervalMs=30 is a known DPI fingerprint (#5141).
+	// Old panels seeded these defaults into every xhttp inbound, so filter
+	// them here instead of requiring every stored config to be re-saved.
+	coreDefaults := map[string]string{
+		"scMaxEachPostBytes":   "1000000",
+		"scMinPostsIntervalMs": "30",
+	}
+	for _, field := range []string{"xPaddingBytes", "sessionIDLength", "scMaxEachPostBytes", "scMinPostsIntervalMs"} {
+		if v := xhttpRange(xhttp[field]); v != "" && v != coreDefaults[field] {
+			extra[field] = v
+		}
 	}
 	if obfs, ok := xhttp["xPaddingObfsMode"].(bool); ok && obfs {
 		extra["xPaddingObfsMode"] = true
@@ -2883,21 +2975,12 @@ func buildXhttpExtra(xhttp map[string]any) map[string]any {
 
 	stringFields := []string{
 		"uplinkHTTPMethod",
-		"sessionIDPlacement", "sessionIDKey", "sessionIDTable", "sessionIDLength",
+		"sessionIDPlacement", "sessionIDKey", "sessionIDTable",
 		"seqPlacement", "seqKey",
 		"uplinkDataPlacement", "uplinkDataKey",
-		"scMaxEachPostBytes", "scMinPostsIntervalMs",
-	}
-	// Values matching xray-core's own defaults are redundant on the wire and
-	// the literal scMinPostsIntervalMs=30 is a known DPI fingerprint (#5141).
-	// Old panels seeded these defaults into every xhttp inbound, so filter
-	// them here instead of requiring every stored config to be re-saved.
-	coreDefaults := map[string]string{
-		"scMaxEachPostBytes":   "1000000",
-		"scMinPostsIntervalMs": "30",
 	}
 	for _, field := range stringFields {
-		if v, ok := xhttp[field].(string); ok && len(v) > 0 && v != coreDefaults[field] {
+		if v, ok := xhttp[field].(string); ok && len(v) > 0 {
 			extra[field] = v
 		}
 	}
@@ -2966,6 +3049,20 @@ func buildXhttpExtra(xhttp map[string]any) map[string]any {
 	return extra
 }
 
+// xhttpRange renders an XHTTP range as text. The core takes "500-600" or the bare number 500,
+// which reads as 500-500; a zero or anything else is no range.
+func xhttpRange(v any) string {
+	switch value := v.(type) {
+	case string:
+		return value
+	case float64:
+		if value > 0 && value == math.Trunc(value) {
+			return strconv.FormatFloat(value, 'f', -1, 64)
+		}
+	}
+	return ""
+}
+
 func nonZeroShareValue(v any) (any, bool) {
 	switch value := v.(type) {
 	case string:
@@ -3025,7 +3122,7 @@ func applyXhttpExtraParams(xhttp map[string]any, params map[string]string) {
 		params["mode"] = mode
 	}
 
-	if xpb, ok := xhttp["xPaddingBytes"].(string); ok && len(xpb) > 0 {
+	if xpb := xhttpRange(xhttp["xPaddingBytes"]); xpb != "" {
 		params["x_padding_bytes"] = xpb
 	}
 
@@ -3056,17 +3153,19 @@ var validFinalMaskUDPTypes = map[string]struct{}{
 	"realm":         {},
 	"udphop":        {},
 	"sudoku":        {},
+	"turn":          {},
 }
 
 var validFinalMaskTCPTypes = map[string]struct{}{
-	"header-custom": {},
-	"fragment":      {},
-	"sudoku":        {},
-	"xmc":           {},
+	"header-custom":  {},
+	"fragment":       {},
+	"sudoku":         {},
+	"xmc":            {},
+	"proxy-protocol": {},
 }
 
-// dropServerOnlyFinalMasks removes the inbound "filter" mask (xray-core 26.10.21, #7206): it only
-// screens the listener's source IPs, and a client core older than it refuses the unknown type.
+// dropServerOnlyFinalMasks removes an inbound's own "filter" and "proxy-protocol" masks: the first
+// screens source IPs, and the header the second demands comes from the balancer in front, not a client.
 func dropServerOnlyFinalMasks(finalmask any) {
 	fm, _ := finalmask.(map[string]any)
 	for _, layer := range []string{"tcp", "udp"} {
@@ -3077,13 +3176,25 @@ func dropServerOnlyFinalMasks(finalmask any) {
 		kept := slices.DeleteFunc(masks, func(entry any) bool {
 			mask, _ := entry.(map[string]any)
 			maskType, _ := mask["type"].(string)
-			return strings.EqualFold(maskType, "filter")
+			if strings.EqualFold(maskType, "xmc") {
+				dropXmcAllowList(mask["settings"])
+			}
+			return strings.EqualFold(maskType, "filter") || strings.EqualFold(maskType, "proxy-protocol")
 		})
 		if len(kept) == 0 {
 			delete(fm, layer)
 		} else {
 			fm[layer] = kept
 		}
+	}
+}
+
+// dropXmcAllowList keeps the listener's player whitelist (xray-core 26.12.22, #7593) from the clients:
+// it names every other player. The Yggdrasil account beside it stays, only a client logs in with it.
+func dropXmcAllowList(settings any) {
+	xmc, _ := settings.(map[string]any)
+	if yggdrasil, ok := xmc["yggdrasil"].(map[string]any); ok {
+		delete(yggdrasil, "allow")
 	}
 }
 
@@ -3219,23 +3330,24 @@ func setIntField(obj map[string]any, key string, value int) {
 	obj[key] = value
 }
 
-// applyFinalMaskParams exports the finalmask payload as the compact
+// applyFinalMaskParams exports an inbound's own finalmask as the compact
 // `fm=<json>` share-link field used by v2rayN-compatible clients.
 func applyFinalMaskParams(finalmask map[string]any, params map[string]string) {
-	if fm, ok := marshalFinalMask(finalmask); ok {
+	if fm, ok := marshalFinalMask(clientFinalMask(finalmask)); ok {
 		params["fm"] = fm
 	}
 }
 
 func applyFinalMaskObj(finalmask map[string]any, obj map[string]any) {
-	if fm, ok := marshalFinalMask(finalmask); ok {
+	if fm, ok := marshalFinalMask(clientFinalMask(finalmask)); ok {
 		obj["fm"] = fm
 	}
 }
 
 func marshalFinalMask(finalmask map[string]any) (string, bool) {
 	normalized := withLegacyFragmentRanges(normalizeFinalMask(finalmask))
-	maskcompat.NormalizeUDPHop(normalized)
+	maskcompat.UpgradeLegacyUDPHop(normalized)
+	maskcompat.NormalizeSocketMask(normalized)
 	if !hasFinalMaskContent(normalized) {
 		return "", false
 	}
@@ -3632,13 +3744,19 @@ func (s *SubService) BuildPageData(subId string, hostHeader string, traffic xray
 			pageRemarks = append(pageRemarks, s.linkRemarks[link])
 		}
 	}
+	// Owners of left-out configs the listed links lack follow them, so emails[i] still owns links[i].
+	for _, owner := range s.omittedOwners {
+		if !slices.Contains(pageEmails, owner) {
+			pageEmails = append(pageEmails, owner)
+		}
+	}
 
 	return PageData{
 		Host:          hostHeader,
 		BasePath:      basePath,
 		SId:           subId,
 		Enabled:       traffic.Enable,
-		IsOnline:      subIsOnline(emails, s.inboundService.GetOnlineClients()),
+		IsOnline:      subIsOnline(append(slices.Clip(emails), s.omittedOwners...), s.inboundService.GetOnlineClients()),
 		Download:      download,
 		Upload:        upload,
 		Total:         total,

@@ -493,14 +493,90 @@ func TestOLCRTCLinksAndHelpers(t *testing.T) {
 		DataDir:   teamsDataDir,
 	}
 	teamsYAML := olcrtcYAML(teamsCfg)
-	if !strings.Contains(teamsYAML, "vk_auth: \"teams\"") ||
+	if !strings.Contains(teamsYAML, "provider: \"vkteams\"") || strings.Contains(teamsYAML, "vk_auth:") ||
 		!strings.Contains(teamsYAML, "state_file:") ||
 		strings.Contains(teamsYAML, "ignored-token") {
 		t.Fatalf("vk teams YAML unexpected:\n%s", teamsYAML)
 	}
 	teamsLinks := (Instance{Protocol: model.OLCRTC, Remark: "teams-node", OLCRTC: teamsCfg}).Links(model.Client{Email: "u@x", Enable: true})
-	wantTeams := "olcrtc://vkcalls?vp8channel<vp8-fps=60&vp8-batch=64&vk_auth=teams&reserve=42reserveToken0002&room_exp=1800000000&reserve_exp=1800010000>@42primaryToken0001#" + testHexKey64 + "$teams-node"
+	wantTeams := "olcrtc://vkteams?vp8channel<vp8-fps=60&vp8-batch=64>@https://calls.myteam.mail.ru/join/42primaryToken0001#" + testHexKey64 + "$teams-node"
 	if !slices.Equal(teamsLinks, []string{wantTeams}) {
 		t.Fatalf("vk teams link = %v, want [%s]", teamsLinks, wantTeams)
+	}
+}
+
+func TestLegacyTeamsStaleCallsURL(t *testing.T) {
+	ib := &model.Inbound{Id: 6, Protocol: model.OLCRTC, Settings: `{"sidecar":{"provider":"vkcalls","vkAuth":"teams","roomId":"https://vk.ru/call/join/old","authToken":"old-token","transport":"vp8channel","cryptoKey":"` + testHexKey64 + `"}}`}
+	inst, err := InstanceFromInbound(ib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateOLCRTC(inst, "olcRTC"); err != nil {
+		t.Fatal(err)
+	}
+	inst.OLCRTC.DataDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(inst.OLCRTC.DataDir, "teams_rooms.json"), []byte(`{"primary_room":"confirmed","reserve_room":"backup"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if link := inst.olcrtcLink(model.Client{}); !strings.Contains(link, "join/confirmed#"+testHexKey64) {
+		t.Fatal("missing migrated Teams link")
+	}
+	if yaml := olcrtcYAML(inst.OLCRTC); strings.Contains(yaml, "vk.ru") || strings.Contains(yaml, "old-token") || !strings.Contains(yaml, "state_file:") {
+		t.Fatal("stale VK Calls credentials in Teams YAML")
+	}
+	if !strings.Contains(ib.Settings, "vk.ru") {
+		t.Fatal("stored credentials changed")
+	}
+}
+
+func TestTeamsLegacyRoomSelectionMatchesRawlineMigration(t *testing.T) {
+	for _, tc := range []struct{ name, state, code string }{
+		{"confirmed primary", `{"primary_room":"primary","primary_exp":1,"reserve_room":"backup"}`, "primary"},
+		{"pending primary", `{"primary_room":"first","primary_pending":true,"reserve_room":"backup"}`, "backup"},
+		{"reserve only", `{"reserve_room":"https://calls.myteam.mail.ru/join/backup"}`, "backup"},
+		{"both pending", `{"primary_room":"first","primary_pending":true,"reserve_room":"backup","reserve_pending":true}`, ""},
+		{"migrated", `{"primary_room":"https://calls.myteam.mail.ru/join/primary"}`, "primary"},
+		{"malformed", `{"primary_room":`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "teams_rooms.json")
+			if err := os.WriteFile(path, []byte(tc.state), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := &OLCRTCConfig{Provider: "vkcalls", VKAuth: "teams", DataDir: dir, Transport: "vp8channel", CryptoKey: testHexKey64}
+			link := (Instance{Protocol: model.OLCRTC, OLCRTC: cfg}).olcrtcLink(model.Client{Enable: true})
+			if tc.code == "" {
+				if link != "" {
+					t.Fatal("published a link without a confirmed room")
+				}
+			} else if !strings.HasPrefix(link, "olcrtc://vkteams?") || !strings.Contains(link, "@https://calls.myteam.mail.ru/join/"+tc.code+"#"+testHexKey64) {
+				t.Fatal("legacy room or key was not preserved")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != tc.state {
+				t.Fatal("reading a subscription must not rewrite the core's room state")
+			}
+		})
+	}
+}
+
+func TestTeamsShareWaitsForInviteAndUsesExplicitRoom(t *testing.T) {
+	cfg := &OLCRTCConfig{
+		Provider: "vkcalls", VKAuth: "teams", Transport: "vp8channel",
+		VP8Fps: 30, VP8Batch: 64, CryptoKey: testHexKey64, DataDir: t.TempDir(),
+	}
+	inst := Instance{Protocol: model.OLCRTC, Remark: "Team", OLCRTC: cfg}
+	client := model.Client{Enable: true}
+	if links := inst.Links(client); len(links) != 0 {
+		t.Fatalf("published incomplete profile before first start: %v", links)
+	}
+	path := filepath.Join(cfg.DataDir, "teams_rooms.json")
+	if err := os.WriteFile(path, []byte(`{"primary_room":"42otherToken0001"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.RoomID = "https://calls.myteam.mail.ru/join/new_room-123"
+	want := "olcrtc://vkteams?vp8channel<vp8-fps=30&vp8-batch=64>@" + cfg.RoomID + "#" + testHexKey64 + "$Team"
+	if links := inst.Links(client); !slices.Equal(links, []string{want}) {
+		t.Fatalf("explicit room = %v, want %s", links, want)
 	}
 }

@@ -2,12 +2,14 @@ package tgbot
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 )
 
 var cachedHostname string
@@ -153,6 +155,50 @@ func (t *Tgbot) formatEventMessage(e eventbus.Event) string {
 				"Threshold=="+strconv.Itoa(tgMemory))
 		}
 		return ""
+
+	case eventbus.EventClientTrafficHigh:
+		data, ok := e.Data.(*eventbus.ClientTrafficData)
+		if !ok {
+			return ""
+		}
+		msg := header + "🚦 " + t.I18nBot("tgbot.messages.clientTrafficHigh",
+			"Limit=="+strconv.Itoa(data.LimitMB), "Minutes=="+strconv.Itoa(data.Minutes))
+		for _, client := range data.Clients {
+			msg += "\n" + html.EscapeString(client.Email) + " — " + common.FormatTraffic(client.Bytes)
+		}
+		if data.More > 0 {
+			msg += "\n" + t.I18nBot("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More))
+		}
+		return msg
+
+	case eventbus.EventSubLeakDetected:
+		data, ok := e.Data.(*eventbus.SubLeakData)
+		if !ok {
+			return ""
+		}
+		msg := header + "⚠️ " + t.I18nBot("tgbot.messages.subLeakDetected",
+			"Count=="+data.DistinctIPsLabel(),
+			"Limit=="+strconv.Itoa(data.LimitIPs),
+			"Hours=="+strconv.Itoa(data.WindowHours))
+		msg += "\nFingerprint: <code>" + html.EscapeString(oneLine(eventbus.CleanSubLeakLabel(data.Fingerprint))) + "</code>"
+		if len(data.Emails) > 0 {
+			escaped := make([]string, len(data.Emails))
+			for i, email := range data.Emails {
+				escaped[i] = html.EscapeString(oneLine(eventbus.CleanSubLeakLabel(email)))
+			}
+			msg += "\n👤 " + strings.Join(escaped, ", ")
+			if more := data.MoreEmailsLabel(); more != "" {
+				msg += " (+" + more + ")"
+			}
+		}
+		if len(data.SampleIPs) > 0 {
+			ips := make([]string, len(data.SampleIPs))
+			for i, ip := range data.SampleIPs {
+				ips[i] = html.EscapeString(oneLine(eventbus.CleanSubLeakLabel(ip)))
+			}
+			msg += "\nIPs: " + strings.Join(ips, ", ")
+		}
+		return msg
 
 	case eventbus.EventLoginAttempt:
 		if data, ok := e.Data.(*eventbus.LoginEventData); ok {

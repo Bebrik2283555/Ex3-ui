@@ -5,8 +5,6 @@ import { Card, theme } from 'antd';
 import { Sparkline } from '@/components/viz';
 import { USAGE_WARN_PERCENT } from '@/models/status';
 import { mean, peak } from './useOverviewHistory';
-import OverviewRangeSelect from './OverviewRangeSelect';
-import type { OverviewRange } from './OverviewRangeSelect';
 
 interface VitalTileProps {
   available?: boolean;
@@ -19,11 +17,7 @@ interface VitalTileProps {
   footRight: ReactNode;
   data: number[];
   isMobile: boolean;
-  range?: OverviewRange;
-  onRangeChange?: (range: OverviewRange) => void;
 }
-
-const ignoreRangeChange = () => undefined;
 
 export default function VitalTile({
   available = true,
@@ -36,8 +30,6 @@ export default function VitalTile({
   footRight,
   data,
   isMobile,
-  range = 2,
-  onRangeChange = ignoreRangeChange,
 }: VitalTileProps) {
   const { token } = theme.useToken();
   const labelId = useId();
@@ -77,9 +69,6 @@ export default function VitalTile({
         <span dir="auto">{available ? footRight : '—'}</span>
       </div>
 
-      <div className="ov-range-toolbar">
-        <OverviewRangeSelect value={range} onChange={onRangeChange} />
-      </div>
       <div className="ov-tile-chart">
         <Sparkline
           data={data}

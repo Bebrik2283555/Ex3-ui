@@ -27,6 +27,7 @@ func (a *DnsResolverController) initRouter(g *gin.RouterGroup) {
 	g.POST("/domains", a.saveDomains)
 	g.POST("/resolve", a.resolve)
 	g.POST("/test", a.testDNS)
+	g.POST("/compare", a.compareDNS)
 }
 
 func (a *DnsResolverController) getStatus(c *gin.Context) {
@@ -38,7 +39,8 @@ type dnsResolverDomainsForm struct {
 }
 
 type dnsResolverTestForm struct {
-	DnsServer string `json:"dnsServer"`
+	DnsServer  string   `json:"dnsServer"`
+	DnsServers []string `json:"dnsServers"`
 }
 
 func (a *DnsResolverController) saveSettings(c *gin.Context) {
@@ -76,11 +78,35 @@ func (a *DnsResolverController) resolve(c *gin.Context) {
 
 func (a *DnsResolverController) testDNS(c *gin.Context) {
 	var form dnsResolverTestForm
-	_ = c.ShouldBindJSON(&form)
+	if err := c.ShouldBindJSON(&form); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.dnsresolver.toasts.invalidData"), err)
+		return
+	}
+	if form.DnsServers != nil {
+		results, err := dnsresolver.CheckAvailability(c.Request.Context(), form.DnsServers)
+		jsonObj(c, results, err)
+		return
+	}
 	res := dnsresolver.TestDNS(form.DnsServer)
 	if !res.Success {
 		jsonMsgObj(c, res.Error, res, errors.New(res.Error))
 		return
 	}
 	jsonMsgObj(c, I18nWeb(c, "pages.dnsresolver.testSuccess"), res, nil)
+}
+
+func (a *DnsResolverController) compareDNS(c *gin.Context) {
+	var form struct {
+		Servers []string `json:"dnsServers"`
+	}
+	if err := c.ShouldBindJSON(&form); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.dnsresolver.toasts.invalidData"), err)
+		return
+	}
+	scores, err := dnsresolver.Compare(c.Request.Context(), form.Servers)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.dnsresolver.testFailed"), err)
+		return
+	}
+	jsonObj(c, scores, nil)
 }

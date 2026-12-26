@@ -11,6 +11,55 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
+func TestNodeSiteTransitionPreservesInboundAndManualHosts(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	const nodeID = 6
+	if err := db.Create(&model.Node{Id: nodeID, Name: "site-node", Address: "10.0.0.6", Port: 2053, ApiToken: "t", Guid: "site-node-guid"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := InboundService{}
+	ib := &model.Inbound{Id: 77, Tag: "in-10443-tcp", Enable: true, Port: 10443, Protocol: model.VLESS, Settings: `{"clients":[]}`, StreamSettings: `{"network":"xhttp","security":"tls"}`}
+	snap := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{ib}, HostGroups: []*entity.HostGroup{{GroupId: "manual", InboundIds: []int{77}, Hosts: []string{"manual.example:443"}}}}
+	merge := func() {
+		t.Helper()
+		if _, err := svc.setRemoteTrafficLocked(nodeID, snap, false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merge()
+	var central model.Inbound
+	if err := db.Where("node_id = ?", nodeID).First(&central).Error; err != nil {
+		t.Fatal(err)
+	}
+	ib.Port, ib.Listen, ib.StreamSettings = 37403, "127.0.0.1", `{"network":"xhttp","security":"none"}`
+	if pending, err := svc.SnapshotHasUnadoptedInbounds(nodeID, snap); err != nil || !pending {
+		t.Fatalf("skipped host refresh: %v", err)
+	}
+	snap.HostFetchFailed = true
+	merge()
+	snap.HostFetchFailed = false
+	snap.HostGroups = []*entity.HostGroup{{GroupId: siteHostPrefix + "abc", InboundIds: []int{77}, Hosts: []string{"site.example:443"}, Security: "tls", Path: "/media/live/"}}
+	merge()
+	merge()
+	if countHostRows(t, "inbound_id = ?", central.Id) != 2 {
+		t.Fatal("expected one manual host and one site host")
+	}
+	if pending, err := svc.SnapshotHasUnadoptedInbounds(nodeID, snap); err != nil || pending {
+		t.Fatalf("repeated host refresh: %v", err)
+	}
+	ib.Port, ib.Listen, ib.StreamSettings = 10443, "", `{"network":"xhttp","security":"tls"}`
+	snap.HostGroups = []*entity.HostGroup{}
+	merge()
+	if countHostRows(t, "inbound_id = ?", central.Id) != 1 || countHostRows(t, "group_id = ?", "manual") != 1 {
+		t.Fatal("detach changed manual hosts")
+	}
+	var rows []model.Inbound
+	if err := db.Where("node_id = ?", nodeID).Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].Id != central.Id || rows[0].Port != 10443 {
+		t.Fatalf("lost original inbound: %v", err)
+	}
+}
+
 func TestSetRemoteTraffic_AdoptsNodeHostRows(t *testing.T) {
 	setupConflictDB(t)
 	db := database.GetDB()

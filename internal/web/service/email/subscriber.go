@@ -2,6 +2,7 @@ package email
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -162,6 +164,50 @@ func (s *Subscriber) formatMessage(e eventbus.Event) (subject, body string) {
 				"Threshold=="+fmt.Sprintf("%d", smtpMemory))
 			content := kv(i18n("email.labelStatus"), `<span style="color:orange">`+i18n("email.statusHigh")+`</span>`)
 			body = wrap(subject, content)
+		}
+
+	case eventbus.EventClientTrafficHigh:
+		if data, ok := e.Data.(*eventbus.ClientTrafficData); ok {
+			title := i18n("tgbot.messages.clientTrafficHigh",
+				"Limit=="+strconv.Itoa(data.LimitMB), "Minutes=="+strconv.Itoa(data.Minutes))
+			subject = host + " " + title
+			content := kv(i18n("email.labelStatus"), `<span style="color:orange">`+i18n("email.statusHigh")+`</span>`)
+			for _, client := range data.Clients {
+				content += kv(html.EscapeString(client.Email), common.FormatTraffic(client.Bytes))
+			}
+			if data.More > 0 {
+				content += "<p>" + i18n("tgbot.messages.clientTrafficMore", "Count=="+strconv.Itoa(data.More)) + "</p>"
+			}
+			body = wrap(title, content)
+		}
+
+	case eventbus.EventSubLeakDetected:
+		if data, ok := e.Data.(*eventbus.SubLeakData); ok {
+			title := i18n("tgbot.messages.subLeakDetected",
+				"Count=="+data.DistinctIPsLabel(),
+				"Limit=="+strconv.Itoa(data.LimitIPs),
+				"Hours=="+strconv.Itoa(data.WindowHours))
+			subject = host + " " + title
+			content := kv("Fingerprint", html.EscapeString(eventbus.CleanSubLeakLabel(data.Fingerprint)))
+			if len(data.Emails) > 0 {
+				emails := make([]string, len(data.Emails))
+				for i, email := range data.Emails {
+					emails[i] = eventbus.CleanSubLeakLabel(email)
+				}
+				clientText := html.EscapeString(strings.Join(emails, ", "))
+				if more := data.MoreEmailsLabel(); more != "" {
+					clientText += " (+" + more + ")"
+				}
+				content += kv(i18n("clients"), clientText)
+			}
+			if len(data.SampleIPs) > 0 {
+				ips := make([]string, len(data.SampleIPs))
+				for i, ip := range data.SampleIPs {
+					ips[i] = eventbus.CleanSubLeakLabel(ip)
+				}
+				content += kv("IPs", html.EscapeString(strings.Join(ips, ", ")))
+			}
+			body = wrap(title, content)
 		}
 
 	case eventbus.EventLoginAttempt:

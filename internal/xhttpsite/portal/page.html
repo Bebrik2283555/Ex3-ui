@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{.Intro}}">
+  <title>{{.Title}} · {{.Name}}</title>
+  <link rel="stylesheet" href="/assets/portal.css">
+</head>
+<body data-palette="{{.Palette}}" data-layout="{{.Layout}}">
+  <header class="topbar">
+    <div class="frame navline">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>{{.Name}}</a>
+      <nav aria-label="{{.Labels.Home}}">
+        <a href="/"{{if eq .Kind "home"}} aria-current="page"{{end}}>{{.Labels.Home}}</a>
+        <a href="/category/all"{{if eq .Kind "category"}} aria-current="page"{{end}}>{{.Labels.Categories}}</a>
+        <a href="/about"{{if eq .Kind "about"}} aria-current="page"{{end}}>{{.Labels.About}}</a>
+        <a href="/contact"{{if eq .Kind "contact"}} aria-current="page"{{end}}>{{.Labels.Contact}}</a>
+      </nav>
+    </div>
+  </header>
+  <main class="frame">
+    {{if eq .Kind "home"}}
+    <section class="masthead" aria-label="{{.Labels.Featured}}">
+      <div class="hero-copy">
+        <p class="kicker">{{.Labels.Featured}}</p>
+        <h1>{{.Feature.Title}}</h1>
+        <p class="lead">{{.Feature.Description}}</p>
+        <a class="button" href="{{.Feature.URL}}"><span class="play" aria-hidden="true"></span>{{.Labels.Watch}}</a>
+      </div>
+      <a class="hero-art" href="{{.Feature.URL}}" aria-label="{{.Labels.Watch}} · {{.Feature.Title}}">
+        <img src="{{.Feature.Poster}}" alt="" width="960" height="600">
+        <span class="duration">{{.Feature.Duration}}</span>
+      </a>
+    </section>
+    <section class="browse">
+      <div class="section-head">
+        <div><p class="kicker">{{.Labels.Archive}}</p><h2>{{.Labels.Browse}}</h2></div>
+        <p>{{.Intro}}</p>
+      </div>
+      {{template "filters" .}}
+      {{template "films" .}}
+    </section>
+    {{else if eq .Kind "category"}}
+    <div class="page-intro">
+      <p class="kicker">{{.Labels.Categories}}</p>
+      <h1>{{.Title}}</h1>
+      <p class="lead">{{.Intro}}</p>
+    </div>
+    {{template "filters" .}}
+    {{template "films" .}}
+    {{else if eq .Kind "watch"}}
+    <article class="watch">
+      <div class="page-intro watch-head">
+        <a class="kicker" href="{{.Feature.Category.URL}}">{{.Feature.Category.Name}}</a>
+        <h1>{{.Title}}</h1>
+        <p class="lead">{{.Feature.Description}}</p>
+      </div>
+      <div class="player">
+        <img src="{{.Feature.Poster}}" alt="" width="960" height="600">
+        <div class="player-status" role="status"><span class="spinner" aria-hidden="true"></span>{{.Labels.Loading}}</div>
+        <div class="player-timeline" aria-hidden="true"><span></span><b>0:00 / {{.Feature.Duration}}</b></div>
+      </div>
+    </article>
+    {{if .Films}}
+    <section class="browse">
+      <h2>{{.Labels.Related}}</h2>
+      {{template "films" .}}
+    </section>
+    {{end}}
+    {{else}}
+    <article class="info page-intro">
+      <p class="kicker">{{.Name}}</p>
+      <h1>{{.Title}}</h1>
+      {{if eq .Kind "about"}}
+      <p class="lead">{{.Intro}}</p>
+      <p>{{.Labels.AboutBody}}</p>
+      {{else if eq .Kind "contact"}}
+      <p class="lead">{{.Labels.ContactBody}}</p>
+      <p>{{.Labels.ContactNote}}</p>
+      {{end}}
+      <a class="button" href="/">{{.Labels.Return}}</a>
+    </article>
+    {{end}}
+  </main>
+  <footer class="footer">
+    <div class="frame footline">
+      <div><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>{{.Name}}</a><p>{{.Labels.SiteCaption}}</p></div>
+      <nav aria-label="{{.Labels.About}}"><a href="/about">{{.Labels.About}}</a><a href="/contact">{{.Labels.Contact}}</a></nav>
+    </div>
+  </footer>
+</body>
+</html>
+{{define "filters"}}
+<nav class="filters" aria-label="{{.Labels.Categories}}">
+  <a href="/category/all"{{if eq .Title .Labels.AllVideos}} aria-current="page"{{end}}>{{.Labels.AllVideos}}</a>
+  {{range .Categories}}<a href="{{.URL}}"{{if eq $.Title .Name}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>
+{{end}}
+{{define "films"}}
+<div class="films">
+  {{range .Films}}
+  <article class="film">
+    <a class="film-cover" href="{{.URL}}" aria-label="{{$.Labels.Watch}} · {{.Title}}">
+      <img src="{{.Poster}}" alt="" loading="lazy" width="960" height="600">
+      <span class="cover-play" aria-hidden="true"><span class="play"></span></span>
+      <span class="duration">{{.Duration}}</span>
+    </a>
+    <a class="film-category" href="{{.Category.URL}}">{{.Category.Name}}</a>
+    <h3><a href="{{.URL}}">{{.Title}}</a></h3>
+    <p>{{.Description}}</p>
+  </article>
+  {{end}}
+</div>
+{{end}}

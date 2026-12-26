@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { Status } from '@/models/status';
 import { useOverviewHistory } from '@/pages/index/useOverviewHistory';
@@ -12,7 +12,10 @@ vi.mock('@/utils', async (importOriginal) => {
 
 beforeEach(() => {
   get.mockReset();
+  vi.spyOn(Date, 'now').mockReturnValue(10_000);
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 it('keeps missing samples out of trends and resets a changed metric scope', async () => {
   get.mockImplementation(async (path: string) => ({
@@ -37,6 +40,7 @@ it('keeps missing samples out of trends and resets a changed metric scope', asyn
   expect(result.current.series.cpu).toEqual([10, 20]);
   rerender({ status: new Status({ cpu: 50 }) });
   expect(result.current.series.cpu).toEqual([50]);
+  await act(async () => undefined);
 });
 
 it('ignores a legacy seed that resolves after the scope changes', async () => {
@@ -81,24 +85,25 @@ it('preserves unrelated samples and their seed when only CPU/swap scope changes'
   expect(result.current.series.netUp).toEqual([7, 8, 9]);
 });
 
-it('retains legacy padding for unrelated seed gaps while skipping missing container CPU', async () => {
+it('keeps missing memory and container CPU readings out of the seed', async () => {
   get.mockImplementation(async (path: string) => ({
     success: true,
-    obj: path.includes('/netUp/')
-      ? [
-          { t: 1, v: 7 },
-          { t: 2, v: 8 },
-        ]
-      : [{ t: 1, v: 5 }],
+    obj:
+      path.includes('/netUp/') || path.includes('/netDown/')
+        ? [
+            { t: 1, v: 7 },
+            { t: 2, v: 8 },
+          ]
+        : [{ t: 1, v: 5 }],
   }));
   const status = new Status({
     resourceScope: 'container',
-    unavailableMetrics: ['cpu', 'swap'],
+    unavailableMetrics: ['cpu', 'swap', 'mem'],
     netIO: { up: 9, down: 0 },
   });
   const { result } = renderHook(() => useOverviewHistory(status, true));
   await waitFor(() => expect(result.current.series.netUp).toEqual([7, 8, 9]));
-  expect(result.current.series.mem).toEqual([5, 0, 0]);
+  expect(result.current.series.mem).toEqual([5]);
   expect(result.current.series.cpu).toEqual([5]);
   expect(result.current.series.swap).toEqual([5]);
 });
