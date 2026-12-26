@@ -657,7 +657,11 @@ func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Co
 	return s.buildXrayConfig(db, requireComplete, false)
 }
 
-func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVPN bool) (_ *xray.Config, retErr error) {
+func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVPN bool) (*xray.Config, error) {
+	return s.buildXrayConfigWithSidecars(db, requireComplete, redactOpenVPN, nil)
+}
+
+func (s *XrayService) buildXrayConfigWithSidecars(db *gorm.DB, requireComplete, redactOpenVPN bool, sidecarOut *[]*model.Inbound) (_ *xray.Config, retErr error) {
 	if ctx := db.Statement.Context; ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -723,6 +727,10 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 			continue
 		}
 		if model.IsSidecarProtocol(inbound.Protocol) {
+			if sidecarOut != nil {
+				cp := *inbound
+				*sidecarOut = append(*sidecarOut, &cp)
+			}
 			continue
 		}
 		if inbound.Protocol == model.MTProto || inbound.Protocol == model.AmneziaWG || inbound.Protocol == model.TUIC {
@@ -2478,16 +2486,16 @@ func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger Xr
 		}
 	}
 	preDropGen := sessionDropRequestedGen.Load()
-	return s.restartXrayFromLockedWithStopSeq(isForce, origin, trigger, dropSessions, preDropGen, nil, startStopSeq)
+	return s.restartXrayFromLockedWithStopSeq(isForce, origin, trigger, dropSessions, preDropGen, nil, startStopSeq, nil)
 }
 
 const xrayStartupWindow = 250 * time.Millisecond
 
 func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config) error {
-	return s.restartXrayFromLockedWithStopSeq(isForce, origin, trigger, dropSessions, preDropGen, preConfig, xrayState.currentStopSeq())
+	return s.restartXrayFromLockedWithStopSeq(isForce, origin, trigger, dropSessions, preDropGen, preConfig, xrayState.currentStopSeq(), nil)
 }
 
-func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config, startStopSeq uint64) (retErr error) {
+func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config, startStopSeq uint64, sidecarInbounds []*model.Inbound) (retErr error) {
 	logger.Debug("restart Xray, force:", isForce)
 	if !xrayState.tryBeginRestart(isForce, startStopSeq) {
 		return nil
@@ -2566,7 +2574,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			}
 		}
 		applySeq = xrayApplySeq.Add(1)
-		xrayConfig, err = s.GetXrayConfig()
+		xrayConfig, err = s.buildXrayConfigWithSidecars(database.GetDB(), false, false, &sidecarInbounds)
 		if err == nil && xrayConfig != nil {
 			builtOpenVPN = xrayConfig.OpenVPN
 		}
@@ -2789,7 +2797,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 					return ErrXrayNotRunning
 				}
 				event.Event = "hot_applied"
-				go refreshSidecarRouting(s)
+				refreshSidecarRouting(sidecarInbounds)
 				return nil
 			}
 			event.Reason = string(outcome)
@@ -2924,7 +2932,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		s.SetToNeedReconcile()
 		return err
 	}
-	go refreshSidecarRouting(s)
+	refreshSidecarRouting(sidecarInbounds)
 	if unverifiedReason != "" {
 		event.Reason = "ownership_unverified"
 	}
@@ -2937,14 +2945,13 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 }
 
 // refreshSidecarRouting reapplies TUN/interface policy rules once the core is
-// up. It runs in the background because the core may need a moment to create
-// the TUN device.
-func refreshSidecarRouting(s *XrayService) {
-	inbounds, err := s.inboundService.GetAllInbounds()
-	if err != nil {
+// up. It takes the snapshot collected while building the config so the
+// background goroutine never touches the database after the apply finishes.
+func refreshSidecarRouting(inbounds []*model.Inbound) {
+	if len(inbounds) == 0 {
 		return
 	}
-	sidecar.EnsureRoutingForInbounds(inbounds)
+	go sidecar.EnsureRoutingForInbounds(inbounds)
 }
 
 // ReapUnreapedXray retries stopping any unreaped child without launching a replacement core.

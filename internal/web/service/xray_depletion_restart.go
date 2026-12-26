@@ -341,7 +341,8 @@ func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *
 			return remaining
 		}
 	}
-	cfg, err := s.getXrayConfig(database.GetDB().WithContext(ctx), false)
+	var sidecarInbounds []*model.Inbound
+	cfg, err := s.buildXrayConfigWithSidecars(database.GetDB().WithContext(ctx), false, false, &sidecarInbounds)
 	if err != nil {
 		return err
 	}
@@ -365,7 +366,7 @@ func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *
 		return remaining
 	}
 	// Once replacement begins, finish safely even if the HTTP client disconnects.
-	if err := s.restartXrayFromLocked(false, XrayOriginClientDepletion, "", true, preDropGen, cfg); err != nil {
+	if err := s.restartXrayFromLockedWithStopSeq(false, XrayOriginClientDepletion, "", true, preDropGen, cfg, xrayState.currentStopSeq(), sidecarInbounds); err != nil {
 		return err
 	}
 	return remaining

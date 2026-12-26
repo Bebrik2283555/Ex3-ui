@@ -4063,7 +4063,20 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 
 	// Keep the published pool usable until its replacement passes initialization.
 	previous := publishedDB.Load()
+	previousClosed := false
 	defer func() {
+		if previousClosed {
+			if publishedDB.Load() == previous {
+				discard := db
+				db = previous
+				if discard != nil && discard != previous {
+					if pool, err := discard.DB(); err == nil && pool != nil {
+						_ = pool.Close()
+					}
+				}
+			}
+			return
+		}
 		discard := previous
 		if publishedDB.Load() == previous {
 			discard, db = db, previous
@@ -4181,6 +4194,14 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 			return err
 		}
 		if finish != nil {
+			// Close the superseded pool before finish runs so in-flight requests cannot keep using it during restore.
+			// Keep previous open under a MaintenanceLease where a finish error rolls back publication.
+			if lease == nil && previous != nil && !previousClosed {
+				if pool, err := previous.DB(); err == nil && pool != nil {
+					_ = pool.Close()
+				}
+				previousClosed = true
+			}
 			finishErr = finish(conn)
 		}
 		if lease != nil {

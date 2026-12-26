@@ -339,6 +339,9 @@ func testPinnedEgressAcrossSaveAndApply(t *testing.T, proxyOn, proxyOff string) 
 	target, hits := egressTarget(t)
 	manager := useEgressManager(t)
 	service := &XrayService{}
+	prevStopped := isManuallyStopped.Load()
+	// Registered before StopXray so LIFO cleanup restores the flag after stopping.
+	t.Cleanup(func() { isManuallyStopped.Store(prevStopped) })
 	t.Cleanup(func() { _ = service.StopXray() })
 
 	apply := func(when string) {
